@@ -23,13 +23,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Xpulse Rides usa Bluetooth Low Energy para conectarse con el tablero de tu motocicleta y enviar indicaciones de navegación paso a paso.</string>
+	<string>Xpulse Rides usa Bluetooth Low Energy para emparejarse con el tablero de tu Xpulse 200 o receptor BLE compatible y enviar indicaciones de navegación paso a paso.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Necesitamos acceso a Bluetooth para detectar y emparejar el tablero de navegación de tu moto.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Permite registrar automáticamente tus recorridos y mantener las indicaciones GPS activas incluso con la pantalla apagada.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Xpulse Rides necesita tu ubicación para mostrarte en el mapa, calcular rutas y registrar tus viajes.</string>
+	<string>Xpulse Rides necesita tu ubicación para mostrarte en el mapa de OpenStreetMap, calcular rutas y registrar tus viajes.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -43,8 +43,12 @@
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
-		<string>AccentColor</string>
+		<string>LaunchBackground</string>
 	</dict>
+	<key>UIRequiresFullScreen</key>
+	<true/>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleLightContent</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

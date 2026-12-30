@@ -62,6 +62,7 @@ struct RiderSettings: Codable, Equatable, Sendable {
     var fuelEfficiencyKmPerLiter: Double
     var fuelPricePerLiter: Double?
     var currencySymbol: String
+    var mapStyle: OSMMapStyle
     var bleConfig: BLEProtocolConfig
 
     static let `default` = RiderSettings(
@@ -71,6 +72,39 @@ struct RiderSettings: Codable, Equatable, Sendable {
         fuelEfficiencyKmPerLiter: 35.0,
         fuelPricePerLiter: nil,
         currencySymbol: "$",
-        bleConfig: .template
+        mapStyle: .standard,
+        bleConfig: .xpulse200Default
     )
+
+    init(
+        requireDashboardToStartRoute: Bool,
+        autoRecordFreeRideWhenConnected: Bool,
+        voiceGuidanceEnabled: Bool,
+        fuelEfficiencyKmPerLiter: Double,
+        fuelPricePerLiter: Double?,
+        currencySymbol: String,
+        mapStyle: OSMMapStyle = .standard,
+        bleConfig: BLEProtocolConfig = .xpulse200Default
+    ) {
+        self.requireDashboardToStartRoute = requireDashboardToStartRoute
+        self.autoRecordFreeRideWhenConnected = autoRecordFreeRideWhenConnected
+        self.voiceGuidanceEnabled = voiceGuidanceEnabled
+        self.fuelEfficiencyKmPerLiter = fuelEfficiencyKmPerLiter
+        self.fuelPricePerLiter = fuelPricePerLiter
+        self.currencySymbol = currencySymbol
+        self.mapStyle = mapStyle
+        self.bleConfig = bleConfig
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requireDashboardToStartRoute = try container.decodeIfPresent(Bool.self, forKey: .requireDashboardToStartRoute) ?? true
+        autoRecordFreeRideWhenConnected = try container.decodeIfPresent(Bool.self, forKey: .autoRecordFreeRideWhenConnected) ?? true
+        voiceGuidanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceGuidanceEnabled) ?? true
+        fuelEfficiencyKmPerLiter = try container.decodeIfPresent(Double.self, forKey: .fuelEfficiencyKmPerLiter) ?? 35.0
+        fuelPricePerLiter = try container.decodeIfPresent(Double.self, forKey: .fuelPricePerLiter)
+        currencySymbol = try container.decodeIfPresent(String.self, forKey: .currencySymbol) ?? "$"
+        mapStyle = try container.decodeIfPresent(OSMMapStyle.self, forKey: .mapStyle) ?? .standard
+        bleConfig = try container.decodeIfPresent(BLEProtocolConfig.self, forKey: .bleConfig) ?? .xpulse200Default
+    }
 }

@@ -15,6 +15,7 @@ struct RouteDetailView: View {
                 RoutePreviewMap(
                     coordinates: currentRoute.polyline,
                     waypoints: currentRoute.waypoints,
+                    mapStyle: appState.settings.mapStyle,
                     height: 220
                 )
 

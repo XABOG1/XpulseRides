@@ -1,4 +1,5 @@
 import Combine
+import CoreLocation
 import Foundation
 
 /// Records guided routes and automatic free-ride journeys while tracking live telemetry.
@@ -25,15 +26,25 @@ final class TripRecorderService: ObservableObject {
         liveStats = .empty
 
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let newTimer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshElapsedStats()
             }
         }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 
     func appendSample(_ sample: GeoPoint) {
         guard isRecording else { return }
+        guard CLLocationCoordinate2DIsValid(sample.coordinate) else { return }
+
+        // Skip very coarse fixes (> 100 m) once we already have a point so indoor jitter
+        // doesn't inflate distance or speed statistics.
+        if !recordedSamples.isEmpty, let accuracy = sample.horizontalAccuracyMeters, accuracy > 100 {
+            return
+        }
+
         if let last = recordedSamples.last {
             // Skip duplicate stationary jitter under 4 meters
             if last.distance(to: sample) < 4.0 {

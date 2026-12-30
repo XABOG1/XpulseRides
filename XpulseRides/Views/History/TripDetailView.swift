@@ -14,6 +14,7 @@ struct TripDetailView: View {
                 RoutePreviewMap(
                     coordinates: trip.samples,
                     strokeColor: trip.mode == .guided ? AppTheme.accent : AppTheme.info,
+                    mapStyle: appState.settings.mapStyle,
                     height: 230
                 )
 
@@ -106,10 +107,13 @@ struct TripDetailView: View {
     }
 
     private func prepareGPXFile() {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         let sanitized = trip.title
-            .replacingOccurrences(of: " ", with: "_")
-            .replacingOccurrences(of: "/", with: "-")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(sanitized).gpx")
+            .components(separatedBy: allowed.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: "_")
+        let baseName = sanitized.isEmpty ? "XpulseRide_\(trip.id.uuidString.prefix(8))" : sanitized
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(baseName).gpx")
         try? trip.toGPX().write(to: url, atomically: true, encoding: .utf8)
         gpxExportURL = url
     }

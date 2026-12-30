@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var requireDashboard = true
     @State private var autoRecord = true
     @State private var voiceEnabled = true
+    @State private var mapStyle: OSMMapStyle = .standard
     @State private var efficiencyText = "35.0"
     @State private var priceText = ""
     @State private var currencySymbol = "$"
@@ -18,6 +19,12 @@ struct SettingsView: View {
                     Toggle("Exigir tablero conectado para iniciar ruta", isOn: $requireDashboard)
                     Toggle("Grabar trayectos libres automáticamente al conectar", isOn: $autoRecord)
                     Toggle("Indicaciones de voz en español", isOn: $voiceEnabled)
+                    Picker("Mapa OpenStreetMap", selection: $mapStyle) {
+                        ForEach(OSMMapStyle.allCases) { style in
+                            Label(style.displayName, systemImage: style.systemImage)
+                                .tag(style)
+                        }
+                    }
                 }
 
                 Section("Estimación de combustible") {
@@ -63,11 +70,17 @@ struct SettingsView: View {
                         updated.requireDashboardToStartRoute = requireDashboard
                         updated.autoRecordFreeRideWhenConnected = autoRecord
                         updated.voiceGuidanceEnabled = voiceEnabled
-                        updated.fuelEfficiencyKmPerLiter = Double(efficiencyText.replacingOccurrences(of: ",", with: ".")) ?? 35.0
+                        updated.mapStyle = mapStyle
+                        let parsedEfficiency = Double(efficiencyText.replacingOccurrences(of: ",", with: ".")) ?? 35.0
+                        updated.fuelEfficiencyKmPerLiter = max(1.0, parsedEfficiency)
                         let trimmedPrice = priceText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.fuelPricePerLiter = trimmedPrice.isEmpty
-                            ? nil
-                            : Double(trimmedPrice.replacingOccurrences(of: ",", with: "."))
+                        if trimmedPrice.isEmpty {
+                            updated.fuelPricePerLiter = nil
+                        } else if let parsedPrice = Double(trimmedPrice.replacingOccurrences(of: ",", with: ".")), parsedPrice > 0 {
+                            updated.fuelPricePerLiter = parsedPrice
+                        } else {
+                            updated.fuelPricePerLiter = nil
+                        }
                         updated.currencySymbol = currencySymbol.isEmpty ? "$" : currencySymbol
                         appState.updateSettings(updated)
                         appState.showToast("Ajustes guardados")
@@ -80,6 +93,7 @@ struct SettingsView: View {
                 requireDashboard = s.requireDashboardToStartRoute
                 autoRecord = s.autoRecordFreeRideWhenConnected
                 voiceEnabled = s.voiceGuidanceEnabled
+                mapStyle = s.mapStyle
                 efficiencyText = String(format: "%.1f", s.fuelEfficiencyKmPerLiter)
                 priceText = s.fuelPricePerLiter.map { String(format: "%.0f", $0) } ?? ""
                 currencySymbol = s.currencySymbol

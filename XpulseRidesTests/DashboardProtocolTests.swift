@@ -1,3 +1,4 @@
+import CoreBluetooth
 import XCTest
 @testable import XpulseRides
 
@@ -71,5 +72,45 @@ final class DashboardProtocolTests: XCTestCase {
         XCTAssertEqual(ManeuverType.infer(from: "En la glorieta toma la segunda salida"), .roundabout)
         XCTAssertEqual(ManeuverType.infer(from: "Llegaste a tu destino"), .arrive)
         XCTAssertEqual(ManeuverType.infer(from: "Mantente a la derecha"), .slightRight)
+    }
+
+    func testSafeCBUUIDRejectsInvalidHex() {
+        XCTAssertNil(CBUUID(safeString: ""))
+        XCTAssertNil(CBUUID(safeString: "XXXX"))
+        XCTAssertNil(CBUUID(safeString: "ZZZZZZZZ"))
+        XCTAssertNotNil(CBUUID(safeString: "FFF0"))
+        XCTAssertNotNil(CBUUID(safeString: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"))
+    }
+
+    func testXpulseDeviceHeuristic() {
+        let xpulse = DiscoveredDashboard(id: UUID(), name: "HERO XPULSE 200", rssi: -60, advertisedServiceUUIDs: [])
+        let generic = DiscoveredDashboard(id: UUID(), name: "AirPods", rssi: -55, advertisedServiceUUIDs: [])
+        XCTAssertTrue(xpulse.isLikelyXpulseOrMoto)
+        XCTAssertFalse(generic.isLikelyXpulseOrMoto)
+    }
+
+    func testRiderSettingsBackwardsCompatibleDecode() throws {
+        let legacyJSON = """
+        {
+          "requireDashboardToStartRoute": true,
+          "autoRecordFreeRideWhenConnected": false,
+          "voiceGuidanceEnabled": true,
+          "fuelEfficiencyKmPerLiter": 38.0,
+          "currencySymbol": "$",
+          "bleConfig": {
+            "serviceUUID": "0000FFF0-0000-1000-8000-00805F9B34FB",
+            "txCharacteristicUUID": "0000FFF1-0000-1000-8000-00805F9B34FB",
+            "notifyCharacteristicUUID": "0000FFF2-0000-1000-8000-00805F9B34FB",
+            "requireServiceFilterDuringScan": false
+          }
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(RiderSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.mapStyle, .standard)
+        XCTAssertEqual(decoded.fuelEfficiencyKmPerLiter, 38.0)
+        XCTAssertTrue(decoded.bleConfig.autoDiscoverAllServices)
+        XCTAssertTrue(decoded.bleConfig.autoReconnect)
+        XCTAssertNil(decoded.bleConfig.lastDeviceId)
     }
 }

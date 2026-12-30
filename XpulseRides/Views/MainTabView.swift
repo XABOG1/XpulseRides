@@ -1,10 +1,23 @@
 import SwiftUI
+import UIKit
 
 struct MainTabView: View {
     @EnvironmentObject private var appState: AppState
 
+    init() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterialDark)
+        appearance.backgroundColor = UIColor(AppTheme.background.opacity(0.82))
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
+            AppTheme.background
+                .ignoresSafeArea()
+
             TabView(selection: $appState.selectedTab) {
                 MapExploreView()
                     .tabItem {
@@ -36,6 +49,7 @@ struct MainTabView: View {
                     .padding(.top, 12)
                     .padding(.horizontal, 16)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
                     .zIndex(100)
             }
         }
@@ -44,19 +58,35 @@ struct MainTabView: View {
             AccountSheet()
                 .environmentObject(appState)
         }
-        .alert("Aviso", isPresented: Binding(
-            get: { appState.alertMessage != nil },
-            set: { if !$0 { appState.alertMessage = nil } }
-        )) {
-            Button("Ir a Moto") {
-                appState.alertMessage = nil
-                appState.selectedTab = .motorcycle
+        .alert(
+            appState.alert?.title ?? "Aviso",
+            isPresented: Binding(
+                get: { appState.alert != nil },
+                set: { if !$0 { appState.alert = nil } }
+            ),
+            presenting: appState.alert
+        ) { currentAlert in
+            if let actionTitle = currentAlert.actionTitle, let actionKind = currentAlert.actionKind {
+                Button(actionTitle) {
+                    handleAlertAction(actionKind)
+                }
             }
             Button("Entendido", role: .cancel) {
-                appState.alertMessage = nil
+                appState.alert = nil
             }
-        } message: {
-            Text(appState.alertMessage ?? "")
+        } message: { currentAlert in
+            Text(currentAlert.message)
+        }
+    }
+
+    private func handleAlertAction(_ kind: AppAlert.ActionKind) {
+        switch kind {
+        case .openMotorcycleTab:
+            appState.selectedTab = .motorcycle
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
         }
     }
 }

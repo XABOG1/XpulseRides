@@ -78,6 +78,29 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Verify compiled Info.plist keys
+        run: |
+          PLIST="build/Build/Products/Release-iphoneos/XpulseRides.app/Info.plist"
+          plutil -p "$PLIST"
+          python3 -c "
+          import plistlib, sys
+          with open('$PLIST', 'rb') as f:
+              data = plistlib.load(f)
+          required = [
+              'NSLocationWhenInUseUsageDescription',
+              'NSLocationAlwaysAndWhenInUseUsageDescription',
+              'NSBluetoothAlwaysUsageDescription',
+              'UIBackgroundModes',
+              'UILaunchScreen',
+              'UIRequiresFullScreen',
+          ]
+          missing = [k for k in required if k not in data]
+          if missing:
+              print('MISSING INFO.PLIST KEYS:', missing, file=sys.stderr)
+              sys.exit(1)
+          print('All required Info.plist keys verified!')
+          "
+
       - name: Package XpulseRides-unsigned.ipa
         run: |
           mkdir -p Payload

@@ -87,6 +87,10 @@ final class RoutingService {
             let source = waypoints[index]
             let destination = waypoints[index + 1]
 
+            if source.point.distance(to: destination.point) < 15 {
+                continue
+            }
+
             let request = MKDirections.Request()
             request.source = MKMapItem(placemark: MKPlacemark(coordinate: source.coordinate))
             request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination.coordinate))
@@ -103,14 +107,14 @@ final class RoutingService {
 
             let legCoords = leg.polyline.coordinates
             for (coordIndex, coord) in legCoords.enumerated() {
-                if index > 0 && coordIndex == 0 { continue }
+                if !combinedPolyline.isEmpty && coordIndex == 0 { continue }
                 combinedPolyline.append(GeoPoint(coordinate: coord))
             }
 
             for step in leg.steps {
                 let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
-                let anchor = step.polyline.coordinates.first.map { GeoPoint(coordinate: $0) } ?? source.point
+                let anchor = step.polyline.firstCoordinate.map { GeoPoint(coordinate: $0) } ?? source.point
                 let maneuver = ManeuverType.infer(from: text)
                 combinedInstructions.append(
                     TurnInstruction(
@@ -132,6 +136,10 @@ final class RoutingService {
                     )
                 )
             }
+        }
+
+        guard !combinedPolyline.isEmpty else {
+            throw RoutingError.noRouteFound
         }
 
         if let lastStop = waypoints.last {
@@ -161,6 +169,13 @@ final class RoutingService {
 }
 
 private extension MKPolyline {
+    var firstCoordinate: CLLocationCoordinate2D? {
+        guard pointCount > 0 else { return nil }
+        var coord = CLLocationCoordinate2D()
+        getCoordinates(&coord, range: NSRange(location: 0, length: 1))
+        return coord
+    }
+
     var coordinates: [CLLocationCoordinate2D] {
         guard pointCount > 0 else { return [] }
         var coords = Array(repeating: CLLocationCoordinate2D(), count: pointCount)

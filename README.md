@@ -10,7 +10,7 @@ Aplicación iOS construida **desde cero** en **SwiftUI (iOS 17+)** para planear 
 - **Lugares cercanos (POIs):** Filtros rápidos en el mapa para gasolineras, comida, cajeros y farmacias (`MKLocalSearch`).
 - **Navegación GPS paso a paso:** Indicaciones visuales y de voz en español (`AVSpeechSynthesizer`), distancia al siguiente giro, ETA, velocidad actual y soporte de ubicación en segundo plano (`CoreLocation`).
 - **Conexión BLE con tablero + Modo Simulador:** Gestor `CoreBluetooth` con *State Restoration* y una capa de protocolo desacoplada (`DashboardFrameEncoder`) para conectar un adaptador o tablero compatible, además de un **Simulador integrado** para probar toda la app sin hardware físico.
-- **Biblioteca local (offline-first):** Rutas guardadas con favoritos, búsqueda, detalle y trazado almacenado en el teléfono. *(El mapa base de calles de Apple Maps requiere conexión si no está en caché).*
+- **Biblioteca local (offline-first):** Rutas guardadas con favoritos, búsqueda, detalle y trazado almacenado en el teléfono. *(Las teselas de **OpenStreetMap** ya visitadas se almacenan en caché local para uso sin conexión).*
 - **Registro automático de trayectos:** Graba rutas guiadas y trayectos libres automáticamente cuando el tablero (real o simulado) está conectado.
 - **Estadísticas y estimación de combustible:** Duración, distancia, velocidad promedio/máxima, desnivel positivo, estimación referencial en litros (y costo opcional según precio local) y **exportación GPX**.
 - **Cuenta y sincronización en la nube (opcional):** *Sign in with Apple*, correo/contraseña y sincronización mediante `supabase/migrations/202612290001_initial_schema.sql` con políticas RLS por usuario.
@@ -24,11 +24,11 @@ XpulseRides/
 ├── supabase/migrations/                # Esquema PostgreSQL/Supabase propio con RLS
 ├── XpulseRides/
 │   ├── App/                            # AppState, AppConfig, Info.plist, Entitlements
-│   ├── Assets.xcassets/                # AppIcon original y AccentColor (#F97316)
+│   ├── Assets.xcassets/                # AppIcon original, AccentColor (#F97316) y LaunchBackground
 │   ├── Models/                         # GeoPoint, Route, Trip, Dashboard, Account
-│   ├── Services/                       # MapKit, CoreLocation, CoreBluetooth, TTS, Auth, Sync, LocalStore
+│   ├── Services/                       # OpenStreetMap (MKTileOverlay), MapKit Routing, CoreLocation, CoreBluetooth, TTS, Auth, Sync, LocalStore
 │   ├── Utilities/                      # Formatters (métrico/es_CO) y Theme
-│   └── Views/                          # Mapa, Rutas, Historial, Moto, Cuenta y Ajustes
+│   └── Views/                          # Mapa OSM, Rutas, Historial, Moto, Cuenta y Ajustes
 └── XpulseRidesTests/                   # Pruebas unitarias XCTest
 ```
 
@@ -49,15 +49,14 @@ XpulseRides/
 
 ## Compilar sin Mac (GitHub Actions)
 
-El archivo `.github/workflows/ios-build.yml` genera el proyecto con `xcodegen`, compila en `macos-14` (sin firma) y ejecuta las pruebas unitarias en el simulador de iOS cada vez que haces *push* a `main` o desde la pestaña **Actions → Run workflow**.
+El archivo `.github/workflows/ios-build.yml` genera el proyecto con `xcodegen`, compila en `macos-15-intel` (sin firma), verifica que el `Info.plist` compilado conserve todos los permisos y la pantalla completa, ejecuta las pruebas unitarias en el simulador de iOS y genera `XpulseRides-unsigned.ipa`.
 
-## Cómo conectar un tablero BLE propio
+## Cómo emparejar con una Xpulse 200 o tablero BLE
 
 Xpulse Rides incluye:
-- `DashboardProtocol.swift`: define el protocolo `DashboardFrameEncoder` y un codificador genérico de ejemplo (`TemplateDashboardEncoder`, trama `"XR"` v1 con CRC-8).
-- `ProtocolConfigSheet`: permite editar los UUIDs GATT (`Service`, `TX Write`, `Notify/Indicate`) directamente desde **Moto → icono de antena**.
-
-Para integrar un tablero específico (con documentación oficial o tu propio firmware ESP32/BLE), reemplaza `TemplateDashboardEncoder` por una implementación de `DashboardFrameEncoder` que serialice `DashboardTurnPayload` según tu protocolo.
+- **Perfil `Xpulse 200 (Auto-detección GATT)`:** escanea sin filtrar UUIDs, recupera dispositivos ya emparejados en iOS, destaca dispositivos cuyo nombre coincide con `Xpulse`/`Hero`/`HMCL`, auto-descubre todos los servicios y características GATT, y permite asignar las características `TX` y `Notify` con un toque desde **Mi Moto**.
+- **Perfiles rápidos adicionales:** `Genérico / ESP32 (XR v1)` (`TemplateDashboardEncoder`, trama `"XR"` v1 con CRC-8) y `Nordic UART (NUS)`.
+- **Nota sobre el protocolo propietario:** El formato binario propietario de navegación paso a paso del tablero de fábrica de Hero MotoCorp (RideGuide) no está documentado públicamente. La app permite emparejarse, inspeccionar/guardar UUIDs reales y registrar tramas TX/RX; para mostrar flechas nativas en el LCD original se requiere además un codificador (`DashboardFrameEncoder`) que coincida con dicho formato propietario.
 
 ## Configurar cuentas y sincronización con Supabase (opcional)
 

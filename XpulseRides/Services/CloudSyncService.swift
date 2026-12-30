@@ -10,8 +10,25 @@ final class CloudSyncService {
         self.session = session
         self.encoder = JSONEncoder()
         self.encoder.dateEncodingStrategy = .iso8601
+
         self.decoder = JSONDecoder()
-        self.decoder.dateDecodingStrategy = .iso8601
+        // Support both fractional-second and standard ISO-8601 timestamps returned by PostgreSQL/Supabase.
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+
+        self.decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            if let date = fractional.date(from: string) ?? standard.date(from: string) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 date: \(string)"
+            )
+        }
     }
 
     struct SyncPayload: Codable {

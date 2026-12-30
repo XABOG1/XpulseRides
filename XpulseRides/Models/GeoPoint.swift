@@ -8,6 +8,7 @@ struct GeoPoint: Codable, Hashable, Sendable {
     var altitudeMeters: Double?
     var speedKmh: Double?
     var headingDegrees: Double?
+    var horizontalAccuracyMeters: Double?
     var timestamp: Date?
 
     init(
@@ -16,6 +17,7 @@ struct GeoPoint: Codable, Hashable, Sendable {
         altitudeMeters: Double? = nil,
         speedKmh: Double? = nil,
         headingDegrees: Double? = nil,
+        horizontalAccuracyMeters: Double? = nil,
         timestamp: Date? = nil
     ) {
         self.latitude = latitude
@@ -23,6 +25,7 @@ struct GeoPoint: Codable, Hashable, Sendable {
         self.altitudeMeters = altitudeMeters
         self.speedKmh = speedKmh
         self.headingDegrees = headingDegrees
+        self.horizontalAccuracyMeters = horizontalAccuracyMeters
         self.timestamp = timestamp
     }
 
@@ -38,6 +41,7 @@ struct GeoPoint: Codable, Hashable, Sendable {
         self.altitudeMeters = location.verticalAccuracy >= 0 ? location.altitude : nil
         self.speedKmh = location.speed >= 0 ? location.speed * 3.6 : nil
         self.headingDegrees = location.course >= 0 ? location.course : nil
+        self.horizontalAccuracyMeters = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil
         self.timestamp = location.timestamp
     }
 

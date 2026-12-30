@@ -142,6 +142,9 @@ struct AccountSheet: View {
                 }
             }
         case .failure(let error):
+            if let authError = error as? ASAuthorizationError, authError.code == .canceled {
+                return
+            }
             errorMessage = error.localizedDescription
         }
     }

@@ -48,4 +48,22 @@ final class RouteAndStoreTests: XCTestCase {
         XCTAssertTrue(gpx.contains("lat=\"4.71\" lon=\"-74.07\""))
         XCTAssertTrue(gpx.contains("<ele>2600.0</ele>"))
     }
+
+    func testOSMTileOverlayStyleURLs() {
+        let std = OSMTileOverlay(style: .standard)
+        XCTAssertEqual(std.maximumZ, 19)
+        XCTAssertTrue(std.canReplaceMapContent)
+        XCTAssertTrue(std.style.urlTemplate.contains("tile.openstreetmap.org"))
+
+        let topo = OSMTileOverlay(style: .topo)
+        XCTAssertEqual(topo.maximumZ, 17)
+        XCTAssertTrue(topo.style.urlTemplate.contains("opentopomap.org"))
+    }
+
+    func testGeoPointBackwardsCompatibleDecode() throws {
+        let legacy = #"{"latitude":4.711,"longitude":-74.072}"#.data(using: .utf8)!
+        let point = try JSONDecoder().decode(GeoPoint.self, from: legacy)
+        XCTAssertEqual(point.latitude, 4.711, accuracy: 0.0001)
+        XCTAssertNil(point.horizontalAccuracyMeters)
+    }
 }

@@ -1,13 +1,19 @@
 import AVFoundation
 import Foundation
 
-/// Speaks turn-by-turn navigation prompts in Spanish using AVSpeechSynthesizer.
+/// Speaks turn-by-turn navigation prompts in Spanish using AVSpeechSynthesizer,
+/// releasing audio ducking when speech finishes or stops.
 @MainActor
-final class VoiceGuidanceService {
+final class VoiceGuidanceService: NSObject {
     private let synthesizer = AVSpeechSynthesizer()
     private var lastAnnouncedKey: String?
 
     var isEnabled: Bool = true
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
 
     func announce(stepId: UUID, instruction: String, distanceMeters: Double) {
         guard isEnabled else { return }
@@ -27,7 +33,7 @@ final class VoiceGuidanceService {
         let phrase: String
         switch bucket {
         case "far":
-            phrase = "En \(RideFormatters.distance(meters: distanceMeters)), \(instruction)"
+            phrase = "Más adelante, en \(RideFormatters.distance(meters: distanceMeters)), \(instruction)"
         case "near":
             phrase = "En \(RideFormatters.distance(meters: distanceMeters)), \(instruction)"
         default:
@@ -64,5 +70,16 @@ final class VoiceGuidanceService {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+extension VoiceGuidanceService: AVSpeechSynthesizerDelegate {
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

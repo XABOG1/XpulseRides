@@ -1,21 +1,25 @@
 import CoreLocation
 import MapKit
 import SwiftUI
+import UIKit
 
 struct MapExploreView: View {
     @EnvironmentObject private var appState: AppState
 
-    @State private var cameraPosition: MapCameraPosition = .region(
-        MKCoordinateRegion(
+    @State private var cameraRequest: OSMCameraRequest? = OSMCameraRequest(
+        id: "initial-default",
+        region: MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: AppConfig.defaultLatitude, longitude: AppConfig.defaultLongitude),
             span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
-        )
+        ),
+        animated: false
     )
     @State private var showPlanner = false
     @State private var selectedPOI: POICategory?
     @State private var poiResults: [POIItem] = []
     @State private var isLoadingPOIs = false
     @State private var hasCenteredOnUser = false
+    @State private var pendingCenterOnUser = false
 
     private var displayedRoute: PlannedRoute? {
         appState.activeRoute ?? appState.draftPreviewRoute
@@ -23,54 +27,34 @@ struct MapExploreView: View {
 
     var body: some View {
         ZStack {
-            Map(position: $cameraPosition) {
-                UserAnnotation()
-
-                if let route = displayedRoute {
-                    if route.polyline.count > 1 {
-                        MapPolyline(coordinates: route.polyline.map(\.coordinate))
-                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                    }
-
-                    ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, stop in
-                        let tint: Color = index == 0 ? AppTheme.success : (index == route.waypoints.count - 1 ? AppTheme.accent : AppTheme.info)
-                        Marker(stop.name, coordinate: stop.coordinate)
-                            .tint(tint)
-                    }
+            OSMMapView(
+                style: appState.settings.mapStyle,
+                isInteractive: true,
+                showsUserLocation: true,
+                showsControls: true,
+                cameraRequest: cameraRequest,
+                routePolyline: displayedRoute?.polyline ?? [],
+                routeColor: UIColor(AppTheme.accent),
+                routeLineWidth: 5,
+                trackPolyline: appState.isNavigating ? [] : appState.recorderService.recordedSamples,
+                trackColor: UIColor(AppTheme.info),
+                waypoints: displayedRoute?.waypoints ?? [],
+                pois: poiResults,
+                onRegionChange: { region in
+                    appState.currentMapRegion = region
                 }
-
-                // Live free-ride or guided breadcrumb trail
-                if appState.recorderService.recordedSamples.count > 1 && !appState.isNavigating {
-                    MapPolyline(coordinates: appState.recorderService.recordedSamples.map(\.coordinate))
-                        .stroke(AppTheme.info, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                }
-
-                // Nearby POI search markers
-                ForEach(poiResults) { item in
-                    Marker(item.name, systemImage: item.category.systemImage, coordinate: item.point.coordinate)
-                        .tint(color(for: item.category))
-                }
-            }
-            .mapStyle(.standard(elevation: .realistic))
-            .mapControls {
-                MapCompass()
-                MapScaleView()
-            }
-            .ignoresSafeArea(edges: .top)
+            )
+            .ignoresSafeArea()
             .onReceive(appState.locationService.$currentLocation.compactMap { $0 }) { location in
-                if !hasCenteredOnUser {
+                if !hasCenteredOnUser || pendingCenterOnUser {
                     hasCenteredOnUser = true
-                    cameraPosition = .region(
-                        MKCoordinateRegion(
-                            center: location.coordinate,
-                            span: MKCoordinateSpan(latitudeDelta: 0.04, longitudeDelta: 0.04)
-                        )
-                    )
+                    pendingCenterOnUser = false
+                    moveCamera(to: location.coordinate, spanDelta: 0.015, animated: true)
                 }
             }
 
-            // Overlays
-            VStack(spacing: 12) {
+            // Overlays kept cleanly inside safe areas while the OSM map fills 100% of the screen
+            VStack(spacing: 10) {
                 if appState.isNavigating {
                     ActiveNavigationOverlay()
                         .padding(.horizontal, 12)
@@ -85,18 +69,24 @@ struct MapExploreView: View {
 
                 Spacer()
 
+                HStack {
+                    OSMAttributionBadge(style: appState.settings.mapStyle)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+
                 if appState.isNavigating {
                     ActiveNavigationBottomBar()
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                 } else if let preview = appState.draftPreviewRoute {
                     draftPreviewCard(preview)
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                 } else {
                     bottomControlsRow
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                 }
             }
         }
@@ -104,9 +94,7 @@ struct MapExploreView: View {
             RoutePlannerSheet { calculatedRoute in
                 appState.draftPreviewRoute = calculatedRoute
                 if let region = RoutePreviewMap.boundingRegion(for: calculatedRoute.polyline) {
-                    withAnimation {
-                        cameraPosition = .region(region)
-                    }
+                    cameraRequest = OSMCameraRequest(region: region, animated: true)
                 }
             }
             .environmentObject(appState)
@@ -123,6 +111,27 @@ struct MapExploreView: View {
             }
 
             Spacer()
+
+            Menu {
+                ForEach(OSMMapStyle.allCases) { style in
+                    Button {
+                        appState.setMapStyle(style)
+                    } label: {
+                        Label(
+                            style.displayName,
+                            systemImage: appState.settings.mapStyle == style ? "checkmark" : style.systemImage
+                        )
+                    }
+                }
+            } label: {
+                Image(systemName: appState.settings.mapStyle.systemImage)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(AppTheme.surface.opacity(0.95)))
+                    .overlay(Circle().stroke(AppTheme.border, lineWidth: 1))
+            }
+            .accessibilityLabel("Cambiar capa de OpenStreetMap")
 
             Button {
                 appState.showAccountSheet = true
@@ -226,21 +235,28 @@ struct MapExploreView: View {
                 Button {
                     centerOnUser()
                 } label: {
-                    Image(systemName: "location.fill")
-                        .font(.title3)
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .frame(width: 52, height: 52)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(AppTheme.surface.opacity(0.96))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(AppTheme.border, lineWidth: 1)
-                                )
-                        )
+                    Group {
+                        if pendingCenterOnUser || (appState.locationService.isLocating && appState.locationService.currentLocation == nil) {
+                            ProgressView()
+                                .tint(AppTheme.accent)
+                        } else {
+                            Image(systemName: appState.locationService.isDeniedOrRestricted ? "location.slash.fill" : "location.fill")
+                                .font(.title3)
+                                .foregroundStyle(appState.locationService.isDeniedOrRestricted ? AppTheme.danger : AppTheme.textPrimary)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AppTheme.surface.opacity(0.96))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(AppTheme.border, lineWidth: 1)
+                            )
+                    )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Centrar en mi ubicación")
+                .accessibilityLabel("Centrar en mi ubicación real")
             }
         }
     }
@@ -298,16 +314,42 @@ struct MapExploreView: View {
     }
 
     private func centerOnUser() {
-        let coord = appState.locationService.currentLocation?.coordinate
-            ?? CLLocationCoordinate2D(latitude: AppConfig.defaultLatitude, longitude: AppConfig.defaultLongitude)
-        withAnimation {
-            cameraPosition = .region(
-                MKCoordinateRegion(
-                    center: coord,
-                    span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-                )
+        let locationService = appState.locationService
+
+        if locationService.isDeniedOrRestricted {
+            pendingCenterOnUser = false
+            appState.alert = AppAlert(
+                title: "Ubicación desactivada",
+                message: "Para centrar el mapa en tu ubicación real, permite el acceso a Ubicación en Ajustes del iPhone.",
+                actionTitle: "Abrir Ajustes",
+                actionKind: .openSettings
             )
+            return
         }
+
+        if let location = locationService.currentLocation {
+            pendingCenterOnUser = false
+            hasCenteredOnUser = true
+            moveCamera(to: location.coordinate, spanDelta: 0.015, animated: true)
+            locationService.refreshLocation()
+            if locationService.accuracyAuthorization == .reducedAccuracy {
+                appState.showToast("Ubicación aproximada activa. Activa Precisión en Ajustes.")
+            }
+        } else {
+            pendingCenterOnUser = true
+            locationService.refreshLocation()
+            appState.showToast("Buscando tu ubicación GPS real...")
+        }
+    }
+
+    private func moveCamera(to coordinate: CLLocationCoordinate2D, spanDelta: CLLocationDegrees, animated: Bool) {
+        cameraRequest = OSMCameraRequest(
+            region: MKCoordinateRegion(
+                center: coordinate,
+                span: MKCoordinateSpan(latitudeDelta: spanDelta, longitudeDelta: spanDelta)
+            ),
+            animated: animated
+        )
     }
 
     private func togglePOI(_ category: POICategory) {
@@ -318,6 +360,7 @@ struct MapExploreView: View {
         }
         selectedPOI = category
         let center = appState.locationService.currentLocation?.coordinate
+            ?? appState.currentMapRegion?.center
             ?? CLLocationCoordinate2D(latitude: AppConfig.defaultLatitude, longitude: AppConfig.defaultLongitude)
         isLoadingPOIs = true
         Task {
@@ -331,15 +374,6 @@ struct MapExploreView: View {
             } catch {
                 appState.showToast("Error buscando lugares cercanos")
             }
-        }
-    }
-
-    private func color(for category: POICategory) -> Color {
-        switch category {
-        case .fuel: return AppTheme.accent
-        case .food: return AppTheme.warning
-        case .atm: return AppTheme.success
-        case .pharmacy: return AppTheme.info
         }
     }
 }

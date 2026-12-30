@@ -8,18 +8,34 @@ struct ProtocolConfigSheet: View {
     @State private var txUUID = ""
     @State private var notifyUUID = ""
     @State private var filterOnScan = false
+    @State private var autoDiscoverAll = true
+    @State private var autoReconnect = true
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Text("Xpulse Rides usa una capa BLE genérica e independiente. Introduce aquí los UUIDs GATT de tu propio adaptador o receptor BLE compatible (por ejemplo, un prototipo ESP32 o el perfil documentado de tu hardware).")
+                Section("Emparejamiento con Xpulse 200") {
+                    Text("El protocolo binario propietario de Hero MotoCorp (RideGuide) no es público. Xpulse Rides permite emparejarse con el tablero BLE de tu Xpulse 200 en modo de auto-detección GATT para leer sus servicios reales, seleccionar las características TX/Notify desde la pestaña Moto y guardar la conexión.")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
                 }
 
+                Section("Perfiles rápidos") {
+                    ForEach(BLEProtocolPreset.allCases) { preset in
+                        Button(preset.title) {
+                            let cfg = preset.config
+                            serviceUUID = cfg.serviceUUID
+                            txUUID = cfg.txCharacteristicUUID
+                            notifyUUID = cfg.notifyCharacteristicUUID
+                            filterOnScan = cfg.requireServiceFilterDuringScan
+                            autoDiscoverAll = cfg.autoDiscoverAllServices
+                            autoReconnect = cfg.autoReconnect
+                        }
+                    }
+                }
+
                 Section("UUIDs de servicio y características") {
-                    TextField("Service UUID", text: $serviceUUID)
+                    TextField("Service UUID (vacío = todos)", text: $serviceUUID)
                         .font(.system(.caption, design: .monospaced))
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
@@ -31,15 +47,22 @@ struct ProtocolConfigSheet: View {
                         .font(.system(.caption, design: .monospaced))
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
+                    Toggle("Auto-descubrir todos los servicios GATT", isOn: $autoDiscoverAll)
                     Toggle("Filtrar por Service UUID al escanear", isOn: $filterOnScan)
+                    Toggle("Reconectar automáticamente última moto", isOn: $autoReconnect)
                 }
 
-                Section("Valores de ejemplo") {
-                    Button("Restaurar plantilla genérica") {
-                        serviceUUID = BLEProtocolConfig.template.serviceUUID
-                        txUUID = BLEProtocolConfig.template.txCharacteristicUUID
-                        notifyUUID = BLEProtocolConfig.template.notifyCharacteristicUUID
-                        filterOnScan = false
+                if appState.settings.bleConfig.lastDeviceId != nil {
+                    Section("Último dispositivo vinculado") {
+                        Text(appState.settings.bleConfig.lastDeviceName ?? "Dispositivo BLE")
+                            .font(.subheadline)
+                        Button("Olvidar dispositivo guardado", role: .destructive) {
+                            var updated = appState.settings
+                            updated.bleConfig.lastDeviceId = nil
+                            updated.bleConfig.lastDeviceName = nil
+                            appState.updateSettings(updated)
+                            appState.showToast("Dispositivo olvidado")
+                        }
                     }
                 }
             }
@@ -56,7 +79,11 @@ struct ProtocolConfigSheet: View {
                             serviceUUID: serviceUUID.trimmingCharacters(in: .whitespacesAndNewlines),
                             txCharacteristicUUID: txUUID.trimmingCharacters(in: .whitespacesAndNewlines),
                             notifyCharacteristicUUID: notifyUUID.trimmingCharacters(in: .whitespacesAndNewlines),
-                            requireServiceFilterDuringScan: filterOnScan
+                            requireServiceFilterDuringScan: filterOnScan,
+                            autoDiscoverAllServices: autoDiscoverAll,
+                            autoReconnect: autoReconnect,
+                            lastDeviceId: appState.settings.bleConfig.lastDeviceId,
+                            lastDeviceName: appState.settings.bleConfig.lastDeviceName
                         )
                         appState.updateSettings(updated)
                         appState.showToast("Perfil BLE actualizado")
@@ -65,10 +92,13 @@ struct ProtocolConfigSheet: View {
                 }
             }
             .onAppear {
-                serviceUUID = appState.settings.bleConfig.serviceUUID
-                txUUID = appState.settings.bleConfig.txCharacteristicUUID
-                notifyUUID = appState.settings.bleConfig.notifyCharacteristicUUID
-                filterOnScan = appState.settings.bleConfig.requireServiceFilterDuringScan
+                let cfg = appState.settings.bleConfig
+                serviceUUID = cfg.serviceUUID
+                txUUID = cfg.txCharacteristicUUID
+                notifyUUID = cfg.notifyCharacteristicUUID
+                filterOnScan = cfg.requireServiceFilterDuringScan
+                autoDiscoverAll = cfg.autoDiscoverAllServices
+                autoReconnect = cfg.autoReconnect
             }
         }
     }

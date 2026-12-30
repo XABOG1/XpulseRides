@@ -36,7 +36,7 @@ struct SavedRoutesView: View {
                 } else {
                     List {
                         Section {
-                            Text("Tus rutas y trazados quedan guardados localmente. El mapa base de calles de Apple Maps requiere conexión si no está en caché.")
+                            Text("Tus rutas y trazados quedan guardados localmente. Las zonas de OpenStreetMap ya visitadas también se guardan en caché para uso sin conexión.")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
@@ -97,7 +97,7 @@ struct SavedRoutesView: View {
 
     private func routeRow(_ route: PlannedRoute) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            RoutePreviewMap(coordinates: route.polyline, waypoints: route.waypoints, height: 110)
+            RoutePreviewMap(coordinates: route.polyline, waypoints: route.waypoints, mapStyle: appState.settings.mapStyle, height: 110)
 
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {

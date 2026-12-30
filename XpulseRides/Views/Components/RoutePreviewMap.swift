@@ -1,51 +1,41 @@
 import MapKit
 import SwiftUI
+import UIKit
 
-/// Read-only MapKit preview rendering a saved route polyline or recorded trip track.
+/// Read-only OpenStreetMap preview rendering a saved route polyline or recorded trip track.
 struct RoutePreviewMap: View {
     let coordinates: [GeoPoint]
     var waypoints: [Waypoint] = []
     var strokeColor: Color = AppTheme.accent
+    var mapStyle: OSMMapStyle = .standard
     var height: CGFloat = 150
 
-    private var initialPosition: MapCameraPosition {
-        guard let region = Self.boundingRegion(for: coordinates) else {
-            return .region(
-                MKCoordinateRegion(
-                    center: CLLocationCoordinate2D(latitude: AppConfig.defaultLatitude, longitude: AppConfig.defaultLongitude),
-                    span: MKCoordinateSpan(latitudeDelta: 0.12, longitudeDelta: 0.12)
-                )
-            )
-        }
-        return .region(region)
+    private var cameraRequest: OSMCameraRequest {
+        let region = Self.boundingRegion(for: coordinates) ?? MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: AppConfig.defaultLatitude, longitude: AppConfig.defaultLongitude),
+            span: MKCoordinateSpan(latitudeDelta: 0.12, longitudeDelta: 0.12)
+        )
+        let key = String(format: "%.5f,%.5f:%.5f,%.5f", region.center.latitude, region.center.longitude, region.span.latitudeDelta, region.span.longitudeDelta)
+        return OSMCameraRequest(id: key, region: region, animated: false)
     }
 
     var body: some View {
-        Map(initialPosition: initialPosition, interactionModes: []) {
-            if coordinates.count > 1 {
-                MapPolyline(coordinates: coordinates.map(\.coordinate))
-                    .stroke(strokeColor, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-            }
-
-            if !waypoints.isEmpty {
-                ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, stop in
-                    Annotation(stop.name, coordinate: stop.coordinate) {
-                        ZStack {
-                            Circle()
-                                .fill(index == 0 ? AppTheme.success : (index == waypoints.count - 1 ? AppTheme.accent : AppTheme.info))
-                                .frame(width: 14, height: 14)
-                            Circle()
-                                .stroke(Color.white, lineWidth: 2)
-                                .frame(width: 14, height: 14)
-                        }
-                    }
-                }
-            } else if let start = coordinates.first, let end = coordinates.last, coordinates.count > 1 {
-                Marker("Inicio", coordinate: start.coordinate).tint(AppTheme.success)
-                Marker("Fin", coordinate: end.coordinate).tint(AppTheme.accent)
-            }
+        ZStack(alignment: .bottomTrailing) {
+            OSMMapView(
+                style: mapStyle,
+                isInteractive: false,
+                showsUserLocation: false,
+                showsControls: false,
+                cameraRequest: cameraRequest,
+                routePolyline: coordinates,
+                routeColor: UIColor(strokeColor),
+                routeLineWidth: 4,
+                waypoints: waypoints,
+                showStartEndFallbackMarkers: waypoints.isEmpty
+            )
+            OSMAttributionBadge(style: mapStyle)
+                .padding(6)
         }
-        .mapStyle(.standard(elevation: .flat, emphasis: .muted))
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(

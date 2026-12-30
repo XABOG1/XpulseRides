@@ -12,6 +12,20 @@ enum AppTab: Hashable {
     case motorcycle
 }
 
+/// Context-aware alert model so non-Bluetooth errors don't show an irrelevant "Ir a Moto" button.
+struct AppAlert: Identifiable {
+    enum ActionKind {
+        case openMotorcycleTab
+        case openSettings
+    }
+
+    let id = UUID()
+    let title: String
+    let message: String
+    var actionTitle: String? = nil
+    var actionKind: ActionKind? = nil
+}
+
 /// Central application coordinator connecting location, routing, BLE dashboard, trip recording, and sync.
 @MainActor
 final class AppState: ObservableObject {
@@ -31,10 +45,11 @@ final class AppState: ObservableObject {
     @Published private(set) var remainingDistanceMeters: Double = 0
     @Published private(set) var remainingDurationSeconds: TimeInterval = 0
     @Published var draftPreviewRoute: PlannedRoute?
+    @Published var currentMapRegion: MKCoordinateRegion?
 
     // UI feedback
     @Published var toastMessage: String?
-    @Published var alertMessage: String?
+    @Published var alert: AppAlert?
 
     let store: LocalStore
     let locationService = LocationService()
@@ -47,6 +62,7 @@ final class AppState: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var toastDismissTask: Task<Void, Never>?
+    private var hasAppeared = false
 
     init(store: LocalStore = LocalStore()) {
         self.store = store
@@ -71,6 +87,12 @@ final class AppState: ObservableObject {
             self?.handleDashboardConnectionChange(connected: connected, isSimulated: isSimulated)
         }
 
+        bluetoothService.onProtocolConfigUpdated = { [weak self] updatedConfig in
+            guard let self else { return }
+            self.settings.bleConfig = updatedConfig
+            self.persistSettings()
+        }
+
         // Forward nested ObservableObject changes cleanly for SwiftUI views.
         bluetoothService.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -84,8 +106,20 @@ final class AppState: ObservableObject {
     }
 
     func onAppear() {
+        guard !hasAppeared else { return }
+        hasAppeared = true
         locationService.requestWhenInUseAuthorization()
         locationService.startUpdating()
+
+        if settings.bleConfig.autoReconnect, settings.bleConfig.lastDeviceId != nil {
+            bluetoothService.reconnectLastDevice()
+        }
+    }
+
+    func setMapStyle(_ style: OSMMapStyle) {
+        guard settings.mapStyle != style else { return }
+        settings.mapStyle = style
+        persistSettings()
     }
 
     // MARK: - Navigation & Free Ride
@@ -94,22 +128,41 @@ final class AppState: ObservableObject {
         activeRoute != nil
     }
 
+    /// Instruction currently displayed to the rider (the upcoming turn when approaching it).
     var currentInstruction: TurnInstruction? {
         guard let route = activeRoute, !route.instructions.isEmpty else { return nil }
-        let safeIndex = min(max(0, currentStepIndex), route.instructions.count - 1)
-        return route.instructions[safeIndex]
+        let displayIndex: Int
+        if currentStepIndex + 1 < route.instructions.count {
+            displayIndex = currentStepIndex + 1
+        } else {
+            displayIndex = min(max(0, currentStepIndex), route.instructions.count - 1)
+        }
+        return route.instructions[displayIndex]
     }
 
     @discardableResult
     func startNavigation(route: PlannedRoute) -> Bool {
         if settings.requireDashboardToStartRoute && !bluetoothService.connectionState.isConnected {
-            alertMessage = "Para iniciar una ruta necesitas conectar el tablero de tu moto (o activar el modo Simulador en la pestaña Moto)."
+            alert = AppAlert(
+                title: "Tablero no conectado",
+                message: "Para iniciar una ruta necesitas conectar el tablero de tu Xpulse 200 (o activar el modo Simulador en la pestaña Moto).",
+                actionTitle: "Ir a Moto",
+                actionKind: .openMotorcycleTab
+            )
+            return false
+        }
+
+        guard !route.instructions.isEmpty else {
+            alert = AppAlert(
+                title: "Ruta incompleta",
+                message: "Esta ruta no tiene indicaciones de giro válidas. Recalcúlala antes de iniciar."
+            )
             return false
         }
 
         // If a free-ride auto-recording is running, finalize it before switching to guided navigation.
         if recorderService.isRecording && recorderService.currentMode == .freeRide {
-            finalizeActiveRecording(silent: true)
+            _ = finalizeActiveRecording(silent: true)
         }
 
         activeRoute = route
@@ -125,7 +178,7 @@ final class AppState: ObservableObject {
         locationService.setHighAccuracyBackgroundTracking(true)
         recorderService.start(mode: .guided, title: route.name, routeId: route.id)
 
-        if let first = route.instructions.first {
+        if let first = currentInstruction {
             pushDashboardFrame(instruction: first, distanceToTurn: distanceToNextTurnMeters)
             voiceService.announce(stepId: first.id, instruction: first.instruction, distanceMeters: distanceToNextTurnMeters)
         }
@@ -135,9 +188,9 @@ final class AppState: ObservableObject {
         return true
     }
 
-    func stopNavigation() {
+    func stopNavigation(arrived: Bool = false) {
         guard activeRoute != nil else { return }
-        finalizeActiveRecording(silent: false)
+        let savedTrip = finalizeActiveRecording(silent: true)
         activeRoute = nil
         currentStepIndex = 0
         distanceToNextTurnMeters = 0
@@ -145,6 +198,13 @@ final class AppState: ObservableObject {
         remainingDurationSeconds = 0
         voiceService.reset()
         bluetoothService.send(.idle)
+
+        if let savedTrip {
+            let prefix = arrived ? "¡Llegaste! " : ""
+            showToast("\(prefix)Viaje guardado (\(RideFormatters.distance(meters: savedTrip.stats.distanceMeters)))")
+        } else if arrived {
+            showToast("¡Llegaste a tu destino!")
+        }
 
         if bluetoothService.connectionState.isConnected && settings.autoRecordFreeRideWhenConnected {
             recorderService.start(mode: .freeRide, title: "Trayecto libre \(RideFormatters.dateTime(Date()))")
@@ -164,7 +224,14 @@ final class AppState: ObservableObject {
 
     private func handleDashboardConnectionChange(connected: Bool, isSimulated: Bool) {
         if connected {
-            showToast(isSimulated ? "Simulador de tablero conectado" : "Tablero conectado")
+            if isSimulated {
+                showToast("Simulador de tablero conectado")
+            } else if bluetoothService.needsTXCharacteristicSelection {
+                showToast("Conectado. Selecciona la característica TX en Moto.")
+            } else {
+                showToast("Tablero conectado")
+            }
+
             if !isNavigating && settings.autoRecordFreeRideWhenConnected && !recorderService.isRecording {
                 locationService.requestAlwaysAuthorization()
                 locationService.setHighAccuracyBackgroundTracking(true)
@@ -175,7 +242,7 @@ final class AppState: ObservableObject {
             }
         } else {
             if !isNavigating && recorderService.isRecording && recorderService.currentMode == .freeRide {
-                finalizeActiveRecording(silent: false)
+                _ = finalizeActiveRecording(silent: false)
                 locationService.setHighAccuracyBackgroundTracking(false)
             }
         }
@@ -202,27 +269,27 @@ final class AppState: ObservableObject {
             return
         }
 
-        // Advance step when rider gets close to the next anchor point
-        if currentStepIndex < route.instructions.count - 1 {
-            let nextStep = route.instructions[currentStepIndex + 1]
-            if sample.distance(to: nextStep.anchorPoint) < 40 {
-                currentStepIndex += 1
+        // Look ahead up to 3 steps so navigation recovers cleanly if a rider bypasses a turn.
+        let maxLookAhead = min(route.instructions.count - 1, currentStepIndex + 3)
+        if currentStepIndex < maxLookAhead {
+            for candidateIndex in stride(from: maxLookAhead, through: currentStepIndex + 1, by: -1) {
+                let candidate = route.instructions[candidateIndex]
+                if sample.distance(to: candidate.anchorPoint) < 40 {
+                    currentStepIndex = candidateIndex
+                    break
+                }
             }
         }
 
-        let currentStep = route.instructions[currentStepIndex]
-        let distToNext: Double
-        if currentStepIndex < route.instructions.count - 1 {
-            distToNext = sample.distance(to: route.instructions[currentStepIndex + 1].anchorPoint)
-        } else {
-            distToNext = sample.distance(to: currentStep.anchorPoint)
-        }
+        let nextIndex = min(currentStepIndex + 1, route.instructions.count - 1)
+        let upcomingStep = route.instructions[nextIndex]
+        let distToNext = sample.distance(to: upcomingStep.anchorPoint)
 
         distanceToNextTurnMeters = distToNext
 
         var remDist = distToNext
-        if currentStepIndex + 1 < route.instructions.count {
-            for idx in (currentStepIndex + 1)..<route.instructions.count {
+        if nextIndex < route.instructions.count {
+            for idx in nextIndex..<route.instructions.count {
                 remDist += route.instructions[idx].distanceMeters
             }
         }
@@ -233,12 +300,11 @@ final class AppState: ObservableObject {
             : 0
         remainingDurationSeconds = route.expectedDurationSeconds * progressRatio
 
-        pushDashboardFrame(instruction: currentStep, distanceToTurn: distToNext)
-        voiceService.announce(stepId: currentStep.id, instruction: currentStep.instruction, distanceMeters: distToNext)
+        pushDashboardFrame(instruction: upcomingStep, distanceToTurn: distToNext)
+        voiceService.announce(stepId: upcomingStep.id, instruction: upcomingStep.instruction, distanceMeters: distToNext)
 
-        if currentStepIndex == route.instructions.count - 1 && distToNext < 25 {
-            showToast("¡Llegaste a tu destino!")
-            stopNavigation()
+        if nextIndex == route.instructions.count - 1 && distToNext < 25 {
+            stopNavigation(arrived: true)
         }
     }
 
@@ -255,17 +321,19 @@ final class AppState: ObservableObject {
         bluetoothService.send(payload)
     }
 
-    private func finalizeActiveRecording(silent: Bool) {
+    @discardableResult
+    private func finalizeActiveRecording(silent: Bool) -> RecordedTrip? {
         guard let trip = recorderService.finish(
             kmPerLiter: settings.fuelEfficiencyKmPerLiter,
             pricePerLiter: settings.fuelPricePerLiter
-        ) else { return }
+        ) else { return nil }
 
         recordedTrips.insert(trip, at: 0)
         persistTrips()
         if !silent {
             showToast("Viaje guardado (\(RideFormatters.distance(meters: trip.stats.distanceMeters)))")
         }
+        return trip
     }
 
     // MARK: - Routes & Trips Library
@@ -375,7 +443,7 @@ final class AppState: ObservableObject {
         do {
             try store.saveRoutes(savedRoutes)
         } catch {
-            alertMessage = "No se pudieron guardar las rutas: \(error.localizedDescription)"
+            alert = AppAlert(title: "Error de almacenamiento", message: "No se pudieron guardar las rutas: \(error.localizedDescription)")
         }
     }
 
@@ -383,7 +451,7 @@ final class AppState: ObservableObject {
         do {
             try store.saveTrips(recordedTrips)
         } catch {
-            alertMessage = "No se pudieron guardar los viajes: \(error.localizedDescription)"
+            alert = AppAlert(title: "Error de almacenamiento", message: "No se pudieron guardar los viajes: \(error.localizedDescription)")
         }
     }
 
@@ -391,7 +459,7 @@ final class AppState: ObservableObject {
         do {
             try store.saveSettings(settings)
         } catch {
-            alertMessage = "No se pudieron guardar los ajustes: \(error.localizedDescription)"
+            alert = AppAlert(title: "Error de almacenamiento", message: "No se pudieron guardar los ajustes: \(error.localizedDescription)")
         }
     }
 

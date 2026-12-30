@@ -186,8 +186,13 @@ struct RoutePlannerSheet: View {
     }
 
     private func addCurrentLocationAsStop() {
+        if appState.locationService.isDeniedOrRestricted {
+            errorMessage = "Permiso de ubicación desactivado. Actívalo en Ajustes del iPhone."
+            return
+        }
         guard let loc = appState.locationService.currentLocation else {
-            errorMessage = "Aún no hay señal GPS disponible."
+            appState.locationService.refreshLocation()
+            errorMessage = "Obteniendo tu señal GPS real. Intenta de nuevo en unos segundos."
             return
         }
         errorMessage = nil
@@ -203,10 +208,11 @@ struct RoutePlannerSheet: View {
     private func performSearch() {
         errorMessage = nil
         isSearching = true
+        let region = appState.currentMapRegion
         Task {
             defer { isSearching = false }
             do {
-                let results = try await appState.routingService.searchPlaces(query: searchQuery)
+                let results = try await appState.routingService.searchPlaces(query: searchQuery, region: region)
                 searchResults = results
                 if results.isEmpty {
                     errorMessage = "No se encontraron coincidencias para \"\(searchQuery)\"."
