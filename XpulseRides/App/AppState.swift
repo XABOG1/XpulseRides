@@ -226,6 +226,8 @@ final class AppState: ObservableObject {
         if connected {
             if isSimulated {
                 showToast("Simulador de tablero conectado")
+            } else if bluetoothService.isHeroTIOConnected {
+                showToast("Hero RideGuide detectado: iniciando enlace...")
             } else if bluetoothService.needsTXCharacteristicSelection {
                 showToast("Conectado. Selecciona la característica TX en Moto.")
             } else {
@@ -309,14 +311,18 @@ final class AppState: ObservableObject {
     }
 
     private func pushDashboardFrame(instruction: TurnInstruction, distanceToTurn: Double) {
+        let etaSec = max(0, remainingDurationSeconds)
         let payload = DashboardTurnPayload(
             maneuver: instruction.maneuver,
             distanceToTurnMeters: Int(max(0, distanceToTurn).rounded()),
             remainingDistanceMeters: Int(max(0, remainingDistanceMeters).rounded()),
-            etaSeconds: Int(max(0, remainingDurationSeconds).rounded()),
+            etaSeconds: Int(etaSec.rounded()),
             roadName: instruction.instruction,
             currentSpeedKmh: Int(max(0, locationService.currentSpeedKmh).rounded()),
-            isNavigating: true
+            isNavigating: true,
+            roundaboutExit: 0,
+            isGPSLost: locationService.currentLocation == nil,
+            arrivalDate: Date().addingTimeInterval(etaSec)
         )
         bluetoothService.send(payload)
     }
