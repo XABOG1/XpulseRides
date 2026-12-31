@@ -56,7 +56,7 @@ struct RouteDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(AppTheme.accent)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onAccent)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -71,7 +71,7 @@ struct RouteDetailView: View {
                             HStack(spacing: 12) {
                                 Text("\(index + 1)")
                                     .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(AppTheme.onAccent)
                                     .frame(width: 24, height: 24)
                                     .background(Circle().fill(index == 0 ? AppTheme.success : (index == currentRoute.waypoints.count - 1 ? AppTheme.accent : AppTheme.info)))
                                 VStack(alignment: .leading, spacing: 2) {

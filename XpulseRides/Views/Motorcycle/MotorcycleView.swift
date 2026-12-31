@@ -321,7 +321,7 @@ struct MotorcycleView: View {
             } label: {
                 HStack {
                     if case .scanning = btState {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(AppTheme.onAccent)
                         Text("Detener búsqueda BLE")
                     } else {
                         Image(systemName: "magnifyingglass")
@@ -332,7 +332,7 @@ struct MotorcycleView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
                 .background(AppTheme.accent)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.onAccent)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
@@ -415,7 +415,7 @@ struct MotorcycleView: View {
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
                                         .background(Capsule().fill(isTx ? AppTheme.accent : AppTheme.surfaceElevated))
-                                        .foregroundStyle(isTx ? .white : AppTheme.accent)
+                                        .foregroundStyle(isTx ? AppTheme.onAccent : AppTheme.accent)
                                 }
                             }
                             if char.isNotifiable {

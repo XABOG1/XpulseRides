@@ -43,4 +43,33 @@ final class GeometryAndStatsTests: XCTestCase {
         XCTAssertEqual(RideFormatters.stopwatch(seconds: 3661), "1:01:01")
         XCTAssertEqual(RideFormatters.fuel(liters: 1.5), "1.50 L")
     }
+
+    func testDistanceToSegmentAndPolyline() {
+        // Yopal-like east-west straight road segment (~1 km)
+        let a = GeoPoint(latitude: 5.3370, longitude: -72.4000)
+        let b = GeoPoint(latitude: 5.3370, longitude: -72.3910)
+
+        // Point directly on segment midpoint -> ~0 m
+        let onRoute = GeoPoint(latitude: 5.3370, longitude: -72.3955)
+        XCTAssertEqual(onRoute.distance(toSegmentStart: a, end: b), 0, accuracy: 1.0)
+
+        // Point ~111 m north of segment midpoint -> ~111 m (clearly off-route)
+        let offRoute = GeoPoint(latitude: 5.3380, longitude: -72.3955)
+        XCTAssertEqual(offRoute.distance(toSegmentStart: a, end: b), 111.1, accuracy: 2.0)
+
+        // Point past segment end clamps to endpoint B
+        let beyond = GeoPoint(latitude: 5.3370, longitude: -72.3900)
+        XCTAssertEqual(beyond.distance(toSegmentStart: a, end: b), beyond.distance(to: b), accuracy: 2.0)
+
+        // Empty and single-point polyline edge cases
+        XCTAssertEqual(GeoPoint.minimumDistance(from: offRoute, toPolyline: []), .infinity)
+        XCTAssertEqual(GeoPoint.minimumDistance(from: offRoute, toPolyline: [a]), offRoute.distance(to: a), accuracy: 0.5)
+
+        // Multi-segment L-shaped polyline matches nearest segment
+        let c = GeoPoint(latitude: 5.3420, longitude: -72.3910)
+        let nearVertical = GeoPoint(latitude: 5.3395, longitude: -72.3912)
+        let distToPolyline = GeoPoint.minimumDistance(from: nearVertical, toPolyline: [a, b, c])
+        XCTAssertLessThan(distToPolyline, 30.0)
+        XCTAssertGreaterThan(distToPolyline, 15.0)
+    }
 }

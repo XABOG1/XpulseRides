@@ -15,11 +15,16 @@ struct MapExploreView: View {
         animated: false
     )
     @State private var showPlanner = false
+    @State private var plannerInitialDestination: Waypoint?
     @State private var selectedPOI: POICategory?
     @State private var poiResults: [POIItem] = []
     @State private var isLoadingPOIs = false
     @State private var hasCenteredOnUser = false
     @State private var pendingCenterOnUser = false
+    @State private var tappedDestination: Waypoint?
+    @State private var isResolvingDestination = false
+    @State private var isCalculatingTappedRoute = false
+    @State private var reverseGeocodeTask: Task<Void, Never>?
 
     private var displayedRoute: PlannedRoute? {
         appState.activeRoute ?? appState.draftPreviewRoute
@@ -34,14 +39,18 @@ struct MapExploreView: View {
                 showsControls: true,
                 cameraRequest: cameraRequest,
                 routePolyline: displayedRoute?.polyline ?? [],
-                routeColor: UIColor(AppTheme.accent),
+                routeColor: UIColor(AppTheme.routeStroke),
                 routeLineWidth: 5,
                 trackPolyline: appState.isNavigating ? [] : appState.recorderService.recordedSamples,
                 trackColor: UIColor(AppTheme.info),
                 waypoints: displayedRoute?.waypoints ?? [],
+                destinationPin: appState.isNavigating ? nil : tappedDestination,
                 pois: poiResults,
                 onRegionChange: { region in
                     appState.currentMapRegion = region
+                },
+                onMapTap: appState.isNavigating ? nil : { coordinate in
+                    handleMapTap(at: coordinate)
                 }
             )
             .ignoresSafeArea()
@@ -79,6 +88,10 @@ struct MapExploreView: View {
                     ActiveNavigationBottomBar()
                         .padding(.horizontal, 12)
                         .padding(.bottom, 10)
+                } else if let tapped = tappedDestination {
+                    tappedDestinationCard(tapped)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
                 } else if let preview = appState.draftPreviewRoute {
                     draftPreviewCard(preview)
                         .padding(.horizontal, 12)
@@ -90,8 +103,11 @@ struct MapExploreView: View {
                 }
             }
         }
-        .sheet(isPresented: $showPlanner) {
-            RoutePlannerSheet { calculatedRoute in
+        .sheet(isPresented: $showPlanner, onDismiss: {
+            plannerInitialDestination = nil
+        }) {
+            RoutePlannerSheet(initialDestination: plannerInitialDestination) { calculatedRoute in
+                tappedDestination = nil
                 appState.draftPreviewRoute = calculatedRoute
                 if let region = RoutePreviewMap.boundingRegion(for: calculatedRoute.polyline) {
                     cameraRequest = OSMCameraRequest(region: region, animated: true)
@@ -160,7 +176,7 @@ struct MapExploreView: View {
                             Text(category.label)
                                 .font(.caption.weight(.semibold))
                         }
-                        .foregroundStyle(isSelected ? .white : AppTheme.textPrimary)
+                        .foregroundStyle(isSelected ? AppTheme.onAccent : AppTheme.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(
@@ -210,6 +226,7 @@ struct MapExploreView: View {
 
             HStack(spacing: 12) {
                 Button {
+                    plannerInitialDestination = nil
                     showPlanner = true
                 } label: {
                     HStack(spacing: 10) {
@@ -221,14 +238,14 @@ struct MapExploreView: View {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onAccent)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 14)
                     .background(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(AppTheme.accent)
                     )
-                    .shadow(color: AppTheme.accent.opacity(0.35), radius: 10, y: 4)
+                    .shadow(color: AppTheme.accent.opacity(0.28), radius: 10, y: 4)
                 }
                 .buttonStyle(.plain)
 
@@ -259,6 +276,87 @@ struct MapExploreView: View {
                 .accessibilityLabel("Centrar en mi ubicación real")
             }
         }
+    }
+
+    private func tappedDestinationCard(_ destination: Waypoint) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.accentSoft)
+                        .frame(width: 38, height: 38)
+                    if isResolvingDestination {
+                        ProgressView()
+                            .tint(AppTheme.accent)
+                    } else {
+                        Image(systemName: "flag.checkered")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(destination.name)
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                    Text(destination.subtitle.isEmpty ? "Destino seleccionado en el mapa" : destination.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    reverseGeocodeTask?.cancel()
+                    tappedDestination = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    plannerInitialDestination = destination
+                    showPlanner = true
+                } label: {
+                    Label("Con paradas", systemImage: "plus.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.surfaceElevated)
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(isCalculatingTappedRoute)
+
+                Button {
+                    routeToTappedDestination(destination)
+                } label: {
+                    HStack(spacing: 6) {
+                        if isCalculatingTappedRoute {
+                            ProgressView()
+                                .tint(AppTheme.onAccent)
+                            Text("Calculando...")
+                        } else {
+                            Image(systemName: "location.north.fill")
+                            Text("Fijar destino")
+                        }
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(AppTheme.accent)
+                    .foregroundStyle(AppTheme.onAccent)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(isCalculatingTappedRoute)
+            }
+        }
+        .rideCardStyle(padding: 14)
     }
 
     private func draftPreviewCard(_ route: PlannedRoute) -> some View {
@@ -305,12 +403,67 @@ struct MapExploreView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(AppTheme.accent)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.onAccent)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
         .rideCardStyle(padding: 14)
+    }
+
+    private func handleMapTap(at coordinate: CLLocationCoordinate2D) {
+        reverseGeocodeTask?.cancel()
+        let placeholder = Waypoint(
+            name: "Punto seleccionado",
+            subtitle: String(format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude),
+            point: GeoPoint(coordinate: coordinate)
+        )
+        tappedDestination = placeholder
+        isResolvingDestination = true
+
+        let targetId = placeholder.id
+        reverseGeocodeTask = Task {
+            let resolved = await appState.routingService.reverseGeocode(coordinate: coordinate)
+            guard !Task.isCancelled, tappedDestination?.id == targetId else { return }
+            tappedDestination = Waypoint(
+                id: targetId,
+                name: resolved.name,
+                subtitle: resolved.subtitle,
+                point: resolved.point
+            )
+            isResolvingDestination = false
+        }
+    }
+
+    private func routeToTappedDestination(_ destination: Waypoint) {
+        guard let userLocation = appState.locationService.currentLocation else {
+            appState.locationService.refreshLocation()
+            appState.showToast("Esperando tu ubicación GPS para trazar la ruta")
+            return
+        }
+
+        let origin = Waypoint(
+            name: "Mi ubicación",
+            subtitle: "Punto de salida",
+            point: GeoPoint(location: userLocation)
+        )
+        isCalculatingTappedRoute = true
+        Task {
+            defer { isCalculatingTappedRoute = false }
+            do {
+                let route = try await appState.routingService.calculateRoute(
+                    name: "",
+                    waypoints: [origin, destination]
+                )
+                tappedDestination = nil
+                appState.draftPreviewRoute = route
+                if let region = RoutePreviewMap.boundingRegion(for: route.polyline) {
+                    cameraRequest = OSMCameraRequest(region: region, animated: true)
+                }
+            } catch {
+                appState.showToast(error.localizedDescription)
+            }
+        }
     }
 
     private func centerOnUser() {

@@ -262,17 +262,21 @@ struct HeroRideGuideEncoder: DashboardFrameEncoder {
         }
     }
 
-    /// Formats distance to next turn as 5 chars + unit (`1` = meters, `k` = km), matching RideGuide rounding steps.
-    /// Example: `50` -> `("0050 ", "1")`, `1240` -> `("01.2 ", "k")`, `12000` -> `("0012 ", "k")`.
+    /// Formats distance to next turn as 5 zero-padded chars + unit (`1` = meters, `k` = km), matching RideGuide rounding steps.
+    /// No trailing spaces are appended because Hero Xpulse 200 LCD firmware renders `0x20` as `0` (turning `"0160 "` into `1600m`).
+    /// Example: `50` -> `("00050", "1")`, `160` -> `("00160", "1")`, `1240` -> `("001.2", "k")`, `12000` -> `("00012", "k")`.
     static func formatStepDistance(meters: Int) -> (String, String) {
         let m = min(max(meters, 0), 9_999_000)
+        if m == 0 {
+            return ("00000", "1")
+        }
         if m >= 975 {
             let kmText = formatKilometers(m)
-            return (leftPadZero("\(kmText) ", width: 5), "k")
+            return (leftPadZero(kmText, width: 5), "k")
         }
         let step = m <= 100 ? 5 : (m <= 300 ? 10 : 50)
         let rounded = max(Int((Double(m) / Double(step)).rounded()) * step, step)
-        return (leftPadZero("\(rounded) ", width: 5), "1")
+        return (String(format: "%05d", rounded), "1")
     }
 
     /// Formats remaining trip distance as 5 chars + unit (`1` = meters, `k` = km).

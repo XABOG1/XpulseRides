@@ -63,6 +63,49 @@ struct GeoPoint: Codable, Hashable, Sendable {
         return earthRadius * c
     }
 
+    /// Shortest distance in meters from this point to the line segment [start, end],
+    /// computed via local equirectangular projection (accurate to sub-centimeter at road scales).
+    func distance(toSegmentStart start: GeoPoint, end: GeoPoint) -> Double {
+        let refLatRad = latitude * .pi / 180.0
+        let metersPerDegLat = 111_132.92
+        let metersPerDegLon = 111_412.84 * cos(refLatRad)
+
+        let ax = (start.longitude - longitude) * metersPerDegLon
+        let ay = (start.latitude - latitude) * metersPerDegLat
+        let bx = (end.longitude - longitude) * metersPerDegLon
+        let by = (end.latitude - latitude) * metersPerDegLat
+
+        let abx = bx - ax
+        let aby = by - ay
+        let abLenSq = abx * abx + aby * aby
+        guard abLenSq > 0.0001 else {
+            return hypot(ax, ay)
+        }
+
+        // Project origin (this point) onto segment AB, clamped to [0, 1].
+        let t = min(1.0, max(0.0, -(ax * abx + ay * aby) / abLenSq))
+        let closestX = ax + t * abx
+        let closestY = ay + t * aby
+        return hypot(closestX, closestY)
+    }
+
+    /// Shortest distance in meters from `point` to any segment of `polyline`.
+    /// Returns `.infinity` when the polyline is empty.
+    static func minimumDistance(from point: GeoPoint, toPolyline polyline: [GeoPoint]) -> Double {
+        guard !polyline.isEmpty else { return .infinity }
+        if polyline.count == 1 {
+            return point.distance(to: polyline[0])
+        }
+        var best = Double.infinity
+        for index in 1..<polyline.count {
+            let d = point.distance(toSegmentStart: polyline[index - 1], end: polyline[index])
+            if d < best {
+                best = d
+            }
+        }
+        return best
+    }
+
     /// Computes cumulative path distance in meters across an ordered list of points.
     static func totalDistance(of points: [GeoPoint]) -> Double {
         guard points.count > 1 else { return 0 }

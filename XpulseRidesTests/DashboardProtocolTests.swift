@@ -107,16 +107,23 @@ final class DashboardProtocolTests: XCTestCase {
     }
 
     func testHeroRideGuideDistanceAndSanitization() {
-        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 50).0, "0050 ")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 0).0, "00000")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 0).1, "1")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 50).0, "00050")
         XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 50).1, "1")
-        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 160).0, "0160 ")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 160).0, "00160")
         XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 160).1, "1")
-        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 1240).0, "01.2 ")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 1240).0, "001.2")
         XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 1240).1, "k")
-        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 2000).0, "0002 ")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 2000).0, "00002")
         XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 2000).1, "k")
-        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 12_000).0, "0012 ")
+        XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 12_000).0, "00012")
         XCTAssertEqual(HeroRideGuideEncoder.formatStepDistance(meters: 12_000).1, "k")
+
+        // Ensure no trailing spaces slip into step distance fields (0x20 renders as '0' on Xpulse 200 LCD).
+        for sample in [5, 25, 50, 100, 160, 170, 300, 500, 950, 1240, 2000, 12_000] {
+            XCTAssertFalse(HeroRideGuideEncoder.formatStepDistance(meters: sample).0.contains(" "))
+        }
 
         XCTAssertEqual(HeroRideGuideEncoder.formatRemainingDistance(meters: 500).0, "00500")
         XCTAssertEqual(HeroRideGuideEncoder.formatRemainingDistance(meters: 500).1, "1")
@@ -161,27 +168,27 @@ final class DashboardProtocolTests: XCTestCase {
         XCTAssertEqual(extData.last, 0x0A)
         let extBody = String(data: extData.subdata(in: 1..<(extData.count - 1)), encoding: .ascii)!
         XCTAssertEqual(extBody.count, 48)
-        XCTAssertTrue(extBody.hasPrefix("1j0160 1"))
+        XCTAssertTrue(extBody.hasPrefix("1j001601"))
         XCTAssertEqual(String(extBody.dropFirst(14)), "000004.7k~~~~~04Av Principal~~~~~~")
 
         let shortEncoder = HeroRideGuideEncoder(frameMode: .short191, useNearTurnLowercase: false)
         let shortData = shortEncoder.navigationFrame(payload)
         let shortBody = String(data: shortData.subdata(in: 1..<(shortData.count - 1)), encoding: .ascii)!
         XCTAssertEqual(shortBody.count, 17)
-        XCTAssertTrue(shortBody.hasPrefix("1J0160 1"))
+        XCTAssertTrue(shortBody.hasPrefix("1J001601"))
 
         let leg18 = HeroRideGuideEncoder(frameMode: .legacy18).navigationFrame(payload)
         let leg18Body = String(data: leg18.subdata(in: 1..<(leg18.count - 1)), encoding: .ascii)!
-        XCTAssertEqual(leg18Body, "1J0160 105M30S00")
+        XCTAssertEqual(leg18Body, "1J00160105M30S00")
 
         let leg19 = HeroRideGuideEncoder(frameMode: .legacy19).navigationFrame(payload)
         let leg19Body = String(data: leg19.subdata(in: 1..<(leg19.count - 1)), encoding: .ascii)!
-        XCTAssertEqual(leg19Body, "1J0160 105M30S000")
+        XCTAssertEqual(leg19Body, "1J00160105M30S000")
 
         let leg24 = HeroRideGuideEncoder(frameMode: .legacy24).navigationFrame(payload)
         let leg24Body = String(data: leg24.subdata(in: 1..<(leg24.count - 1)), encoding: .ascii)!
         XCTAssertEqual(leg24Body.count, 23)
-        XCTAssertTrue(leg24Body.hasPrefix("1J0160 105M30S000"))
+        XCTAssertTrue(leg24Body.hasPrefix("1J00160105M30S000"))
     }
 
     func testHeroRideGuideStatusAndCancelledFrames() {
