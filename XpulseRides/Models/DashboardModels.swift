@@ -237,6 +237,86 @@ enum BLEProtocolPreset: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+/// Supported phone notification apps that can be forwarded to compatible BLE dashboards.
+enum DashboardNotificationApp: String, Codable, CaseIterable, Identifiable, Sendable {
+    case whatsapp
+    case whatsappBusiness
+    case call
+    case generic
+
+    var id: String { rawValue }
+
+    var protocolCode: UInt8 {
+        switch self {
+        case .whatsapp: return 1
+        case .whatsappBusiness: return 2
+        case .call: return 3
+        case .generic: return 4
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .whatsapp: return "WhatsApp"
+        case .whatsappBusiness: return "WhatsApp Business"
+        case .call: return "Llamada"
+        case .generic: return "Notificación"
+        }
+    }
+
+    var bundleIdentifier: String? {
+        switch self {
+        case .whatsapp: return "net.whatsapp.WhatsApp"
+        case .whatsappBusiness: return "net.whatsapp.WhatsAppSMB"
+        case .call, .generic: return nil
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .whatsapp, .whatsappBusiness: return "message.badge.filled.fill"
+        case .call: return "phone.fill"
+        case .generic: return "bell.badge.fill"
+        }
+    }
+}
+
+/// Phone notification alert payload dispatched to custom BLE receivers and shown on the HUD preview / Live Activity.
+struct DashboardNotificationAlert: Equatable, Identifiable, Sendable {
+    let id: UUID
+    var app: DashboardNotificationApp
+    var sender: String
+    var message: String
+    var timestamp: Date
+
+    init(
+        id: UUID = UUID(),
+        app: DashboardNotificationApp,
+        sender: String,
+        message: String = "",
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.app = app
+        self.sender = sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.timestamp = timestamp
+    }
+
+    var compactSummary: String {
+        if !sender.isEmpty && !message.isEmpty {
+            return "\(sender): \(message)"
+        }
+        if !sender.isEmpty {
+            return sender
+        }
+        if !message.isEmpty {
+            return message
+        }
+        return "Nuevo mensaje"
+    }
+}
+
 /// Turn-by-turn navigation snapshot sent to the motorcycle dashboard adapter.
 struct DashboardTurnPayload: Equatable, Sendable {
     var maneuver: ManeuverType
@@ -249,6 +329,7 @@ struct DashboardTurnPayload: Equatable, Sendable {
     var roundaboutExit: Int = 0
     var isGPSLost: Bool = false
     var arrivalDate: Date? = nil
+    var notificationAlert: DashboardNotificationAlert? = nil
 
     static let idle = DashboardTurnPayload(
         maneuver: .straight,

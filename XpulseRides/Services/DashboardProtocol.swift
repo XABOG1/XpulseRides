@@ -62,6 +62,29 @@ struct TemplateDashboardEncoder: DashboardFrameEncoder {
         return Data(bytes)
     }
 
+    func encodeNotificationAlert(_ alert: DashboardNotificationAlert) -> Data {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(72)
+
+        // Header "XN" v1
+        bytes.append(0x58) // 'X'
+        bytes.append(0x4E) // 'N'
+        bytes.append(0x01) // Version 1
+        bytes.append(alert.app.protocolCode)
+        bytes.append(0x01) // Active alert flag
+
+        let senderBytes = truncateUTF8(alert.sender.isEmpty ? alert.app.displayName : alert.sender, maxBytes: 24)
+        bytes.append(UInt8(senderBytes.count))
+        bytes.append(contentsOf: senderBytes)
+
+        let msgBytes = truncateUTF8(alert.message, maxBytes: 40)
+        bytes.append(UInt8(msgBytes.count))
+        bytes.append(contentsOf: msgBytes)
+
+        bytes.append(Self.crc8(bytes))
+        return Data(bytes)
+    }
+
     private func maneuverCode(for maneuver: ManeuverType) -> UInt8 {
         switch maneuver {
         case .depart: return 0

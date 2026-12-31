@@ -40,12 +40,17 @@ struct HeroTIOProfile: Equatable {
 /// 800 ms navigation repeat loop, phone status keepalive, MTU-safe chunking, and Simulator mode.
 @MainActor
 final class DashboardBluetoothService: NSObject, ObservableObject {
+    /// Standard Apple Notification Center Service UUID exposed by BLE peripherals supporting iOS notifications.
+    static let ancsServiceUUID = "7905F431-B5CE-4E99-A40F-4B1E122D00D2"
+
     @Published private(set) var connectionState: DashboardConnectionState = .idle
     @Published private(set) var discoveredDevices: [DiscoveredDashboard] = []
     @Published private(set) var discoveredCharacteristics: [DiscoveredGATTCharacteristic] = []
     @Published private(set) var lastPayload: DashboardTurnPayload = .idle
+    @Published private(set) var lastNotificationAlert: DashboardNotificationAlert?
     @Published private(set) var lastEncodedFrameHex: String = ""
     @Published private(set) var lastEncodedFrameASCII: String = ""
+    @Published private(set) var lastNotificationFrameHex: String = ""
     @Published private(set) var lastReceivedFrameHex: String = ""
     @Published private(set) var lastConsoleEvent: String = ""
     @Published private(set) var activeTxCharacteristicUUID: String?
@@ -54,6 +59,7 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
     @Published private(set) var activeCreditsTxCharacteristicUUID: String?
     @Published private(set) var activeHeroProfileName: String?
     @Published private(set) var heroHandshakeState: HeroTIOHandshakeState = .inactive
+    @Published private(set) var dashboardSupportsANCS: Bool = false
     @Published private(set) var protocolConfig: BLEProtocolConfig
 
     /// Callback signature: (isConnected, isSimulated)
@@ -200,6 +206,20 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
     func sendPhoneStatusNow() {
         let frame = makeHeroEncoder().phoneStatusFrame(batteryPercent: currentBatteryPercent(), networkLevel: 2)
         sendEncodedFrame(frame)
+    }
+
+    /// Encodes and forwards a WhatsApp / WhatsApp Business / call alert packet ("XN" v1) for custom BLE HUD receivers
+    /// and stores it for preview inside the Moto tab and active navigation overlay.
+    func sendNotificationAlert(_ alert: DashboardNotificationAlert) {
+        lastNotificationAlert = alert
+        let frame = TemplateDashboardEncoder().encodeNotificationAlert(alert)
+        lastNotificationFrameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+        guard connectionState.isConnected, !isSimulating, !isUsingHeroTIO else { return }
+        sendRawFrameToPeripheral(frame)
+    }
+
+    func clearNotificationAlert() {
+        lastNotificationAlert = nil
     }
 
     private func ensureCentralManager() -> CBCentralManager {
@@ -770,6 +790,7 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
         activeNotifyCharacteristicUUID = nil
         activeCreditsRxCharacteristicUUID = nil
         activeCreditsTxCharacteristicUUID = nil
+        dashboardSupportsANCS = false
         discoveredCharacteristics.removeAll()
         characteristicsByKey.removeAll()
         pendingCharacteristicDiscoveries = 0
@@ -951,7 +972,11 @@ extension DashboardBluetoothService: CBPeripheralDelegate {
             }
             return
         }
+        let hasANCS = services.contains {
+            $0.uuid.uuidString.caseInsensitiveCompare(Self.ancsServiceUUID) == .orderedSame
+        }
         Task { @MainActor in
+            self.dashboardSupportsANCS = hasANCS
             self.pendingCharacteristicDiscoveries = services.count
             for service in services {
                 peripheral.discoverCharacteristics(nil, for: service)

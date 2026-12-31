@@ -262,19 +262,41 @@ final class RoutingService {
                 combinedPolyline.append(GeoPoint(coordinate: coord))
             }
 
+            var previousStepTail: GeoPoint?
             for step in leg.steps {
                 let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let anchor = step.polyline.firstCoordinate.map { GeoPoint(coordinate: $0) } ?? source.point
-                let maneuver = ManeuverType.infer(from: text)
-                combinedInstructions.append(
-                    TurnInstruction(
-                        instruction: text,
-                        distanceMeters: step.distance,
-                        maneuver: maneuver,
-                        anchorPoint: anchor
+                let stepCoords = step.polyline.coordinates.map { GeoPoint(coordinate: $0) }
+                let anchor = stepCoords.first ?? source.point
+
+                if !text.isEmpty {
+                    let turnAngle: Double?
+                    if let prevPoint = previousStepTail,
+                       let nextPoint = stepCoords.first(where: { $0.distance(to: anchor) >= 6 }) ?? stepCoords.last,
+                       prevPoint.distance(to: anchor) >= 6,
+                       anchor.distance(to: nextPoint) >= 6 {
+                        turnAngle = GeoPoint.signedTurnAngle(from: prevPoint, through: anchor, to: nextPoint)
+                    } else {
+                        turnAngle = nil
+                    }
+
+                    let maneuver = ManeuverType.infer(from: text, turnAngleDegrees: turnAngle)
+                    combinedInstructions.append(
+                        TurnInstruction(
+                            instruction: text,
+                            distanceMeters: step.distance,
+                            maneuver: maneuver,
+                            anchorPoint: anchor
+                        )
                     )
-                )
+                }
+
+                if let endPoint = stepCoords.last {
+                    if let beforeEnd = stepCoords.reversed().first(where: { $0.distance(to: endPoint) >= 6 }) {
+                        previousStepTail = beforeEnd
+                    } else if stepCoords.count >= 2 {
+                        previousStepTail = stepCoords[stepCoords.count - 2]
+                    }
+                }
             }
 
             if index < waypoints.count - 2 {

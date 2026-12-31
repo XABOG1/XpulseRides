@@ -115,4 +115,27 @@ struct GeoPoint: Codable, Hashable, Sendable {
         }
         return total
     }
+
+    /// Initial forward azimuth (bearing) in degrees [0, 360) from this point to another.
+    func bearing(to other: GeoPoint) -> Double {
+        let lat1 = latitude * .pi / 180.0
+        let lat2 = other.latitude * .pi / 180.0
+        let dLon = (other.longitude - longitude) * .pi / 180.0
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        let radians = atan2(y, x)
+        let degrees = radians * 180.0 / .pi
+        return (degrees + 360.0).truncatingRemainder(dividingBy: 360.0)
+    }
+
+    /// Signed turn angle in degrees [-180, 180] at `vertex` moving from `previous` to `next`.
+    /// Negative values indicate left turns, positive values indicate right turns, ~0 indicates straight.
+    static func signedTurnAngle(from previous: GeoPoint, through vertex: GeoPoint, to next: GeoPoint) -> Double {
+        let inbound = previous.bearing(to: vertex)
+        let outbound = vertex.bearing(to: next)
+        var delta = outbound - inbound
+        while delta > 180.0 { delta -= 360.0 }
+        while delta < -180.0 { delta += 360.0 }
+        return delta
+    }
 }

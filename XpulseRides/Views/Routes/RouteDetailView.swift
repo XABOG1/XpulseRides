@@ -98,18 +98,21 @@ struct RouteDetailView: View {
 
                         ForEach(currentRoute.instructions) { step in
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: step.maneuver.systemImage)
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(AppTheme.accent)
-                                    .frame(width: 24)
+                                ManeuverSymbolView(maneuver: step.maneuver, color: AppTheme.accent, size: 24)
+                                    .frame(width: 28, height: 28)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(step.instruction)
                                         .font(.subheadline)
                                         .foregroundStyle(AppTheme.textPrimary)
-                                    if step.distanceMeters > 0 {
-                                        Text(RideFormatters.distance(meters: step.distanceMeters))
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.textSecondary)
+                                    HStack(spacing: 6) {
+                                        Text(step.maneuver.displayName)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                        if step.distanceMeters >= 5 {
+                                            Text("· \(RideFormatters.distance(meters: step.distanceMeters))")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                        }
                                     }
                                 }
                             }

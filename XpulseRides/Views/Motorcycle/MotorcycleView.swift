@@ -24,6 +24,8 @@ struct MotorcycleView: View {
                         heroTestCard
                     }
                     controlsCard
+                    notificationsCard
+                    glossaryLinkCard
                     if btState.isConnected && !btState.isSimulated {
                         gattInspectorCard
                     }
@@ -172,9 +174,7 @@ struct MotorcycleView: View {
             }
 
             HStack(spacing: 16) {
-                Image(systemName: payload.maneuver.systemImage)
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundStyle(AppTheme.accent)
+                ManeuverSymbolView(maneuver: payload.maneuver, color: payload.maneuver == .reroute ? AppTheme.warning : AppTheme.accent, size: 38)
                     .frame(width: 58, height: 58)
                     .background(RoundedRectangle(cornerRadius: 12).fill(AppTheme.background))
 
@@ -200,6 +200,25 @@ struct MotorcycleView: View {
                 }
             }
 
+            if let alert = appState.notificationBridge.activeAlert ?? btService.lastNotificationAlert {
+                HStack(spacing: 8) {
+                    Image(systemName: alert.app.systemImage)
+                        .foregroundStyle(AppTheme.success)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(alert.app.displayName)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(AppTheme.success)
+                        Text(alert.compactSummary)
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.success.opacity(0.14)))
+            }
+
             if !btService.lastEncodedFrameASCII.isEmpty {
                 Text("TX ASCII: \(btService.lastEncodedFrameASCII)")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -210,6 +229,12 @@ struct MotorcycleView: View {
                 Text("TX BLE: \(btService.lastEncodedFrameHex)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(AppTheme.textTertiary)
+                    .lineLimit(2)
+            }
+            if !btService.lastNotificationFrameHex.isEmpty {
+                Text("TX XN: \(btService.lastNotificationFrameHex)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(AppTheme.success.opacity(0.85))
                     .lineLimit(2)
             }
             if !btService.lastReceivedFrameHex.isEmpty {
@@ -365,6 +390,99 @@ struct MotorcycleView: View {
             }
         }
         .rideCardStyle()
+    }
+
+    private var notificationsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("WhatsApp y WA Business", systemImage: "message.badge.filled.fill")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                if btState.isConnected && !btState.isSimulated {
+                    Text(btService.dashboardSupportsANCS ? "ANCS activo" : "Sin ANCS GATT")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill((btService.dashboardSupportsANCS ? AppTheme.success : AppTheme.warning).opacity(0.2)))
+                        .foregroundStyle(btService.dashboardSupportsANCS ? AppTheme.success : AppTheme.warning)
+                }
+            }
+
+            Text("En iOS ninguna app externa puede leer notificaciones de WhatsApp directamente. Para recibir WhatsApp y WhatsApp Business en el tablero de tu Xpulse 200 (incluso con pantalla bloqueada):")
+                .font(.caption)
+                .foregroundStyle(AppTheme.textSecondary)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("1. Empareja tu Xpulse 200 en Ajustes del iPhone → Bluetooth.")
+                Text("2. Pulsa (i) junto al tablero y activa \"Compartir notificaciones del sistema\".")
+                Text("3. En Ajustes → Notificaciones, habilita WhatsApp y WhatsApp Business en Pantalla bloqueada y Centro de notificaciones.")
+            }
+            .font(.caption2)
+            .foregroundStyle(AppTheme.textSecondary)
+
+            Text("Para receptores BLE propios (ESP32 / HUD), la app envía paquetes XN vía enlace xpulserides://notify?app=whatsapp&from=...&msg=...")
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textTertiary)
+
+            HStack(spacing: 10) {
+                Button {
+                    appState.sendTestNotification(app: .whatsapp)
+                } label: {
+                    Label("Probar WhatsApp", systemImage: "paperplane.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.success.opacity(0.18))
+                        .foregroundStyle(AppTheme.success)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                Button {
+                    appState.sendTestNotification(app: .whatsappBusiness)
+                } label: {
+                    Label("Probar WA Business", systemImage: "briefcase.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.info.opacity(0.18))
+                        .foregroundStyle(AppTheme.info)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rideCardStyle()
+    }
+
+    private var glossaryLinkCard: some View {
+        NavigationLink {
+            SymbolGlossaryView()
+                .environmentObject(appState)
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.accentSoft)
+                        .frame(width: 42, height: 42)
+                    ManeuverSymbolView(maneuver: .forkRight, color: AppTheme.accent, size: 24)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Glosario de símbolos")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("Ver y probar los \(ManeuverType.glossaryOrder.count) íconos de Hero RideGuide en el tablero")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .rideCardStyle(padding: 12)
+        }
+        .buttonStyle(.plain)
     }
 
     private var gattInspectorCard: some View {

@@ -30,6 +30,23 @@
 	<string>Permite registrar automáticamente tus recorridos y mantener las indicaciones GPS activas incluso con la pantalla apagada.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Xpulse Rides necesita tu ubicación para mostrarte en el mapa de OpenStreetMap, calcular rutas y registrar tus viajes.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.xpulserides.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>xpulserides</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

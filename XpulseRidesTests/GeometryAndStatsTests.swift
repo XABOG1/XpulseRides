@@ -72,4 +72,16 @@ final class GeometryAndStatsTests: XCTestCase {
         XCTAssertLessThan(distToPolyline, 30.0)
         XCTAssertGreaterThan(distToPolyline, 15.0)
     }
+
+    func testSignedTurnAngles() {
+        let south = GeoPoint(latitude: 5.330, longitude: -72.400)
+        let center = GeoPoint(latitude: 5.335, longitude: -72.400)
+        let north = GeoPoint(latitude: 5.340, longitude: -72.400)
+        let east = GeoPoint(latitude: 5.335, longitude: -72.395)
+        let west = GeoPoint(latitude: 5.335, longitude: -72.405)
+
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: north), 0, accuracy: 2.0)
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: east), 90, accuracy: 2.0)
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: west), -90, accuracy: 2.0)
+    }
 }

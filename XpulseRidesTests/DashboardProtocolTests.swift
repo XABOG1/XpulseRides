@@ -73,7 +73,7 @@ final class DashboardProtocolTests: XCTestCase {
         XCTAssertEqual(ManeuverType.infer(from: "Rotonda a la izquierda"), .roundaboutLeft)
         XCTAssertEqual(ManeuverType.infer(from: "Rotonda a la derecha"), .roundaboutRight)
         XCTAssertEqual(ManeuverType.infer(from: "Llegaste a tu destino"), .arrive)
-        XCTAssertEqual(ManeuverType.infer(from: "Mantente a la derecha"), .slightRight)
+        XCTAssertEqual(ManeuverType.infer(from: "Mantente a la derecha"), .keepRight)
         XCTAssertEqual(ManeuverType.infer(from: "Bifurcación hacia la izquierda"), .forkLeft)
         XCTAssertEqual(ManeuverType.infer(from: "Vifurcación hacia la derecha"), .forkRight)
         XCTAssertEqual(ManeuverType.infer(from: "Rampa a la izquierda"), .rampLeft)
@@ -246,6 +246,11 @@ final class DashboardProtocolTests: XCTestCase {
         let decoded = try JSONDecoder().decode(RiderSettings.self, from: legacyJSON)
         XCTAssertEqual(decoded.mapStyle, .standard)
         XCTAssertEqual(decoded.fuelEfficiencyKmPerLiter, 38.0)
+        XCTAssertTrue(decoded.autoRerouteEnabled)
+        XCTAssertTrue(decoded.showStraightWhenFar)
+        XCTAssertTrue(decoded.showLockScreenNavigation)
+        XCTAssertTrue(decoded.forwardWhatsAppNotifications)
+        XCTAssertTrue(decoded.forwardWhatsAppBusinessNotifications)
         XCTAssertTrue(decoded.bleConfig.autoDiscoverAllServices)
         XCTAssertTrue(decoded.bleConfig.autoReconnect)
         XCTAssertEqual(decoded.bleConfig.protocolKind, .heroRideGuide)
@@ -253,5 +258,55 @@ final class DashboardProtocolTests: XCTestCase {
         XCTAssertEqual(decoded.bleConfig.creditsRxCharacteristicUUID, "")
         XCTAssertEqual(decoded.bleConfig.creditsTxCharacteristicUUID, "")
         XCTAssertNil(decoded.bleConfig.lastDeviceId)
+    }
+
+    func testGeometryRefinedManeuverInference() {
+        XCTAssertEqual(ManeuverType.infer(from: "Da vuelta a la izquierda", turnAngleDegrees: -140), .sharpLeft)
+        XCTAssertEqual(ManeuverType.infer(from: "Da vuelta a la derecha", turnAngleDegrees: 30), .slightRight)
+        XCTAssertEqual(ManeuverType.infer(from: "Continúa por Calle 30", turnAngleDegrees: 5), .straight)
+        XCTAssertEqual(ManeuverType.infer(from: "Mantente a la izquierda"), .keepLeft)
+        XCTAssertEqual(ManeuverType.infer(from: "Manténgase a la derecha"), .keepRight)
+        XCTAssertEqual(ManeuverType.infer(from: "Bifurcación hacia la izquierda"), .forkLeft)
+        XCTAssertEqual(ManeuverType.infer(from: "Toma la rampa a la derecha"), .rampRight)
+        XCTAssertEqual(ManeuverType.infer(from: "Incorpórate a la avenida"), .merge)
+        XCTAssertEqual(ManeuverType.infer(from: "Giro en U a la derecha"), .uTurnRight)
+        XCTAssertEqual(ManeuverType.glossaryOrder.count, 20)
+    }
+
+    func testNotificationAlertFrameEncodingAndCRC() {
+        let encoder = TemplateDashboardEncoder()
+        let alert = DashboardNotificationAlert(
+            app: .whatsappBusiness,
+            sender: "Cliente Bogotá",
+            message: "Confirmo el pedido de hoy"
+        )
+        let bytes = Array(encoder.encodeNotificationAlert(alert))
+        XCTAssertEqual(bytes[0], 0x58) // 'X'
+        XCTAssertEqual(bytes[1], 0x4E) // 'N'
+        XCTAssertEqual(bytes[2], 0x01)
+        XCTAssertEqual(bytes[3], DashboardNotificationApp.whatsappBusiness.protocolCode)
+        XCTAssertEqual(bytes[4], 0x01)
+        let senderLen = Int(bytes[5])
+        let msgLen = Int(bytes[6 + senderLen])
+        XCTAssertEqual(bytes.count, 6 + senderLen + 1 + msgLen + 1)
+        XCTAssertEqual(bytes.last, TemplateDashboardEncoder.crc8(Array(bytes.dropLast())))
+    }
+
+    @MainActor
+    func testNotificationDeepLinkParsing() {
+        let waURL = URL(string: "xpulserides://notify?app=whatsapp&from=Carlos&msg=Voy%20en%20camino")!
+        let waAlert = NotificationBridgeService.parseAlert(from: waURL)
+        XCTAssertEqual(waAlert?.app, .whatsapp)
+        XCTAssertEqual(waAlert?.sender, "Carlos")
+        XCTAssertEqual(waAlert?.message, "Voy en camino")
+
+        let wabURL = URL(string: "xpulserides://notify?app=whatsapp_business&from=Tienda&msg=Listo")!
+        let wabAlert = NotificationBridgeService.parseAlert(from: wabURL)
+        XCTAssertEqual(wabAlert?.app, .whatsappBusiness)
+        XCTAssertEqual(wabAlert?.sender, "Tienda")
+        XCTAssertEqual(wabAlert?.message, "Listo")
+
+        let invalidURL = URL(string: "https://example.com/notify?app=whatsapp")!
+        XCTAssertNil(NotificationBridgeService.parseAlert(from: invalidURL))
     }
 }

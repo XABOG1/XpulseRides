@@ -47,6 +47,36 @@ enum ManeuverType: String, Codable, CaseIterable, Sendable {
     case reroute
     case arrive
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = ManeuverType(rawValue: raw) ?? .straight
+    }
+
+    /// Ordered 20 symbols matching the Hero RideGuide "Glosario de Símbolos" screenshots.
+    static let glossaryOrder: [ManeuverType] = [
+        .arrive,
+        .forkLeft,
+        .forkRight,
+        .keepLeft,
+        .keepRight,
+        .merge,
+        .rampLeft,
+        .rampRight,
+        .roundaboutLeft,
+        .roundaboutRight,
+        .straight,
+        .left,
+        .right,
+        .sharpLeft,
+        .sharpRight,
+        .slightLeft,
+        .slightRight,
+        .uTurnLeft,
+        .uTurnRight,
+        .reroute
+    ]
+
     var displayName: String {
         switch self {
         case .depart: return "Inicio"
@@ -81,101 +111,184 @@ enum ManeuverType: String, Codable, CaseIterable, Sendable {
         case .straight: return "arrow.up"
         case .slightLeft: return "arrow.up.left"
         case .left: return "arrow.turn.up.left"
-        case .sharpLeft: return "arrow.uturn.left"
+        case .sharpLeft: return "arrow.down.left"
         case .slightRight: return "arrow.up.right"
         case .right: return "arrow.turn.up.right"
-        case .sharpRight: return "arrow.uturn.right"
+        case .sharpRight: return "arrow.down.right"
         case .forkLeft: return "arrow.triangle.branch"
         case .forkRight: return "arrow.triangle.branch"
         case .keepLeft: return "arrow.left"
         case .keepRight: return "arrow.right"
         case .merge: return "arrow.triangle.merge"
-        case .rampLeft: return "arrow.up.and.line.horizontal.and.arrow.down"
-        case .rampRight: return "arrow.up.and.line.horizontal.and.arrow.down"
+        case .rampLeft: return "arrow.up.left"
+        case .rampRight: return "arrow.up.right"
         case .roundabout, .roundaboutLeft, .roundaboutRight: return "arrow.triangle.2.circlepath"
-        case .uTurn, .uTurnLeft, .uTurnRight: return "arrow.uturn.down"
+        case .uTurn: return "arrow.uturn.down"
+        case .uTurnLeft: return "arrow.uturn.left"
+        case .uTurnRight: return "arrow.uturn.right"
         case .reroute: return "arrow.counterclockwise.circle.fill"
         case .arrive: return "flag.checkered"
         }
     }
 
-    /// Infers a maneuver icon from a localized turn instruction string returned by MapKit.
-    static func infer(from instruction: String) -> ManeuverType {
+    /// Infers a maneuver icon from a localized turn instruction string returned by MapKit,
+    /// optionally refined with the geometric signed turn angle (degrees: negative = left, positive = right).
+    static func infer(from instruction: String, turnAngleDegrees: Double? = nil) -> ManeuverType {
         let lower = instruction
-            .folding(options: .diacriticInsensitive, locale: nil)
-            .lowercased()
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_CO"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if lower.contains("sentido equivocado") || lower.contains("recalculando") || lower.contains("reroute") || lower.contains("wrong way") {
+        let mentionsLeft = lower.contains("izquierda") || lower.contains("left")
+        let mentionsRight = lower.contains("derecha") || lower.contains("right")
+
+        if lower.contains("sentido equivocado")
+            || lower.contains("recalcul")
+            || lower.contains("fuera de ruta")
+            || lower.contains("reroute")
+            || lower.contains("wrong way") {
             return .reroute
         }
-        if lower.contains("destino") || lower.contains("lleg") || lower.contains("arrive") {
+        if lower.contains("destino")
+            || lower.contains("llegaste")
+            || lower.contains("llegar")
+            || lower.contains("parada intermedia")
+            || lower.contains("arrive") {
             return .arrive
         }
         if lower.contains("glorieta") || lower.contains("rotonda") || lower.contains("roundabout") {
-            if lower.contains("izquierda") || lower.contains("left") {
-                return .roundaboutLeft
-            }
-            if lower.contains("derecha") || lower.contains("right") {
-                return .roundaboutRight
-            }
+            if mentionsLeft { return .roundaboutLeft }
+            if mentionsRight { return .roundaboutRight }
             return .roundabout
         }
-        if lower.contains("vuelta en u") || lower.contains("giro en u") || lower.contains("retorno") || lower.contains("u-turn") {
-            if lower.contains("derecha") || lower.contains("right") {
-                return .uTurnRight
-            }
-            if lower.contains("izquierda") || lower.contains("left") {
-                return .uTurnLeft
+        if lower.contains("vuelta en u")
+            || lower.contains("giro en u")
+            || lower.contains("en u")
+            || lower.contains("retorno")
+            || lower.contains("media vuelta")
+            || lower.contains("da la vuelta")
+            || lower.contains("u-turn")
+            || lower.contains("make a u") {
+            if mentionsRight { return .uTurnRight }
+            if mentionsLeft { return .uTurnLeft }
+            if let angle = turnAngleDegrees {
+                return angle >= 0 ? .uTurnRight : .uTurnLeft
             }
             return .uTurn
         }
-        if lower.contains("bifurcacion") || lower.contains("vifurcacion") || lower.contains("fork") {
-            if lower.contains("izquierda") || lower.contains("left") {
-                return .forkLeft
+        if lower.contains("bifurcacion") || lower.contains("vifurcacion") || lower.contains("fork") || lower.contains("ramal") || lower.contains("divide") {
+            if mentionsLeft { return .forkLeft }
+            if mentionsRight { return .forkRight }
+            if let angle = turnAngleDegrees {
+                return angle < 0 ? .forkLeft : .forkRight
             }
-            if lower.contains("derecha") || lower.contains("right") {
-                return .forkRight
-            }
+            return .forkRight
         }
-        if lower.contains("rampa") || lower.contains("ramp") || lower.contains("toma la salida") || lower.contains("take exit") {
-            if lower.contains("izquierda") || lower.contains("left") {
-                return .rampLeft
+        if lower.contains("rampa")
+            || lower.contains("ramp")
+            || lower.contains("toma la salida")
+            || lower.contains("toma el desvio")
+            || lower.contains("take exit")
+            || lower.contains("exit onto")
+            || lower.contains("exit toward")
+            || (lower.contains("salida") && (mentionsLeft || mentionsRight)) {
+            if mentionsLeft { return .rampLeft }
+            if mentionsRight { return .rampRight }
+            if let angle = turnAngleDegrees {
+                return angle < 0 ? .rampLeft : .rampRight
             }
-            if lower.contains("derecha") || lower.contains("right") {
-                return .rampRight
-            }
+            return .rampRight
         }
-        if lower.contains("incorporate") || lower.contains("unete") || lower.contains("unirse") || lower.contains("merge") {
+        if lower.contains("incorporate")
+            || lower.contains("incorporacion")
+            || lower.contains("unete")
+            || lower.contains("unirse")
+            || lower.contains("merge")
+            || lower.contains("empate")
+            || lower.contains("enlaz") {
             return .merge
         }
-        if lower.contains("keep left") || lower.contains("carril izquierdo") || lower.contains("permanece a la izquierda") {
-            return .keepLeft
+        if lower.contains("mantente")
+            || lower.contains("mantengase")
+            || lower.contains("conserva")
+            || lower.contains("permanece")
+            || lower.contains("carril")
+            || lower.contains("keep") {
+            if mentionsLeft { return .keepLeft }
+            if mentionsRight { return .keepRight }
+            return .straight
         }
-        if lower.contains("keep right") || lower.contains("carril derecho") || lower.contains("permanece a la derecha") {
-            return .keepRight
-        }
-        if lower.contains("izquierda cerrada") || lower.contains("fuerte a la izquierda") || lower.contains("sharp left") {
+        if lower.contains("izquierda cerrada") || lower.contains("fuerte a la izquierda") || lower.contains("pronunciada a la izquierda") || lower.contains("sharp left") {
             return .sharpLeft
         }
-        if lower.contains("derecha cerrada") || lower.contains("fuerte a la derecha") || lower.contains("sharp right") {
+        if lower.contains("derecha cerrada") || lower.contains("fuerte a la derecha") || lower.contains("pronunciada a la derecha") || lower.contains("sharp right") {
             return .sharpRight
         }
-        if lower.contains("ligeramente a la izquierda") || lower.contains("mantente a la izquierda") || lower.contains("mantengase a la izquierda") || lower.contains("slight left") {
+        if lower.contains("ligeramente a la izquierda") || lower.contains("levemente a la izquierda") || lower.contains("slight left") || lower.contains("bear left") {
             return .slightLeft
         }
-        if lower.contains("ligeramente a la derecha") || lower.contains("mantente a la derecha") || lower.contains("mantengase a la derecha") || lower.contains("slight right") {
+        if lower.contains("ligeramente a la derecha") || lower.contains("levemente a la derecha") || lower.contains("slight right") || lower.contains("bear right") {
             return .slightRight
         }
-        if lower.contains("izquierda") || lower.contains("left") {
+
+        let mentionsStraight = lower.contains("recto")
+            || lower.contains("derecho")
+            || lower.contains("straight")
+            || lower.contains("continua por")
+            || lower.contains("sigue por")
+            || lower.contains("sigue adelante")
+            || lower.contains("avanza por")
+            || lower.contains("continue on")
+            || lower.contains("proceed")
+
+        if mentionsStraight && !mentionsLeft && !mentionsRight {
+            if let angle = turnAngleDegrees {
+                return refineWithAngle(base: .straight, angle: angle)
+            }
+            return .straight
+        }
+        if mentionsLeft && !mentionsRight {
+            if let angle = turnAngleDegrees {
+                return refineTurn(isLeft: true, absAngle: abs(angle))
+            }
             return .left
         }
-        if lower.contains("derecha") || lower.contains("right") {
+        if mentionsRight && !mentionsLeft {
+            if let angle = turnAngleDegrees {
+                return refineTurn(isLeft: false, absAngle: abs(angle))
+            }
             return .right
         }
-        if lower.contains("inicia") || lower.contains("sal ") || lower.contains("depart") {
+        if lower.contains("inicia") || lower.contains("dirigete") || lower.hasPrefix("sal ") || lower.contains("depart") || lower.contains("head ") {
+            if let angle = turnAngleDegrees, abs(angle) >= 28 {
+                return refineWithAngle(base: .straight, angle: angle)
+            }
             return .depart
         }
+        if let angle = turnAngleDegrees {
+            return refineWithAngle(base: .straight, angle: angle)
+        }
         return .straight
+    }
+
+    private static func refineTurn(isLeft: Bool, absAngle: Double) -> ManeuverType {
+        if absAngle >= 155 {
+            return isLeft ? .uTurnLeft : .uTurnRight
+        }
+        if absAngle >= 122 {
+            return isLeft ? .sharpLeft : .sharpRight
+        }
+        if absAngle > 0 && absAngle <= 42 {
+            return isLeft ? .slightLeft : .slightRight
+        }
+        return isLeft ? .left : .right
+    }
+
+    private static func refineWithAngle(base: ManeuverType, angle: Double) -> ManeuverType {
+        let absAngle = abs(angle)
+        if absAngle < 25 {
+            return base
+        }
+        return refineTurn(isLeft: angle < 0, absAngle: absAngle)
     }
 }
 
