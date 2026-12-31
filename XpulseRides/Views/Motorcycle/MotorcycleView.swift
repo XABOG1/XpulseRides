@@ -4,6 +4,7 @@ struct MotorcycleView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showProtocolConfig = false
     @State private var showSettings = false
+    @State private var showGATTInspector = false
 
     private var btService: DashboardBluetoothService {
         appState.bluetoothService
@@ -19,6 +20,9 @@ struct MotorcycleView: View {
                 VStack(spacing: 16) {
                     connectionHeroCard
                     liveHUDPreviewCard
+                    if btService.isHeroTIOConnected {
+                        heroTestCard
+                    }
                     controlsCard
                     if btState.isConnected && !btState.isSimulated {
                         gattInspectorCard
@@ -72,13 +76,15 @@ struct MotorcycleView: View {
                 Text(btState.statusLabel)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(AppTheme.textPrimary)
-                Text("Compatible con emparejamiento BLE para Xpulse 200 (auto-detección GATT), adaptadores propios y modo Simulador.")
+                Text("Protocolo Hero RideGuide (Telit FEFB / E837D9A2) con enlace TIO automático, adaptadores XR v1 y modo Simulador.")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }
 
-            if btService.needsTXCharacteristicSelection {
+            if btService.isHeroTIOConnected {
+                heroHandshakeBanner
+            } else if btService.needsTXCharacteristicSelection {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(AppTheme.warning)
@@ -107,6 +113,49 @@ struct MotorcycleView: View {
         }
         .frame(maxWidth: .infinity)
         .rideCardStyle()
+    }
+
+    private var heroHandshakeBanner: some View {
+        let tint: Color
+        let icon: String
+        switch btService.heroHandshakeState {
+        case .ready:
+            tint = AppTheme.success
+            icon = "checkmark.circle.fill"
+        case .awaitingPairing:
+            tint = AppTheme.warning
+            icon = "lock.shield.fill"
+        case .failed:
+            tint = AppTheme.danger
+            icon = "exclamationmark.triangle.fill"
+        default:
+            tint = AppTheme.info
+            icon = "arrow.triangle.2.circlepath"
+        }
+
+        return HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(btService.activeHeroProfileName ?? "Hero RideGuide")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+                Text(btService.heroHandshakeState.label)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            Spacer()
+            if !btService.heroHandshakeState.isReady {
+                Button("Reintentar") {
+                    btService.retryHeroHandshake()
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(tint)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.12)))
     }
 
     private var liveHUDPreviewCard: some View {
@@ -151,6 +200,12 @@ struct MotorcycleView: View {
                 }
             }
 
+            if !btService.lastEncodedFrameASCII.isEmpty {
+                Text("TX ASCII: \(btService.lastEncodedFrameASCII)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.accent.opacity(0.95))
+                    .lineLimit(2)
+            }
             if !btService.lastEncodedFrameHex.isEmpty {
                 Text("TX BLE: \(btService.lastEncodedFrameHex)")
                     .font(.system(size: 10, design: .monospaced))
@@ -163,8 +218,96 @@ struct MotorcycleView: View {
                     .foregroundStyle(AppTheme.info.opacity(0.85))
                     .lineLimit(2)
             }
+            if !btService.lastConsoleEvent.isEmpty {
+                Text("Consola: \(btService.lastConsoleEvent)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(AppTheme.success.opacity(0.9))
+            }
         }
         .rideCardStyle()
+    }
+
+    private var heroTestCard: some View {
+        let modeBinding = Binding<HeroNavigationFrameMode>(
+            get: { btService.protocolConfig.heroFrameMode },
+            set: { btService.updateHeroFrameMode($0) }
+        )
+        let nearLowerBinding = Binding<Bool>(
+            get: { btService.protocolConfig.heroUseNearTurnLowercase },
+            set: { btService.updateHeroNearTurnLowercase($0) }
+        )
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Prueba del tablero Hero")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                Text(btService.protocolConfig.heroFrameMode.shortTitle)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(AppTheme.accent)
+            }
+
+            Text("Si tu Xpulse 200 no dibuja el símbolo con el formato actual, cambia el formato de trama y toca un giro de prueba (con la moto detenida).")
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textSecondary)
+
+            Picker("Formato de trama", selection: modeBinding) {
+                ForEach(HeroNavigationFrameMode.allCases) { mode in
+                    Text(mode.shortTitle).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Toggle("Letra minúscula a menos de 200 m", isOn: nearLowerBinding)
+                .font(.caption)
+                .foregroundStyle(AppTheme.textSecondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                testButton(title: "← Izq", icon: "arrow.turn.up.left") {
+                    btService.sendTestTurn(.left)
+                    appState.showToast("Prueba enviada: Girar izquierda")
+                }
+                testButton(title: "↑ Recto", icon: "arrow.up") {
+                    btService.sendTestTurn(.straight)
+                    appState.showToast("Prueba enviada: Recto")
+                }
+                testButton(title: "→ Der", icon: "arrow.turn.up.right") {
+                    btService.sendTestTurn(.right)
+                    appState.showToast("Prueba enviada: Girar derecha")
+                }
+                testButton(title: "↻ Rotonda", icon: "arrow.triangle.2.circlepath") {
+                    btService.sendTestTurn(.roundaboutRight)
+                    appState.showToast("Prueba enviada: Rotonda")
+                }
+                testButton(title: "🏁 Fin", icon: "flag.checkered") {
+                    btService.sendTestTurn(.arrive)
+                    appState.showToast("Prueba enviada: Destino")
+                }
+                testButton(title: "Estado Tel", icon: "iphone.radiowaves.left.and.right") {
+                    btService.sendPhoneStatusNow()
+                    appState.showToast("Estado de teléfono enviado")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rideCardStyle()
+    }
+
+    private func testButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.bold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.surfaceElevated))
+            .foregroundStyle(AppTheme.textPrimary)
+        }
     }
 
     private var controlsCard: some View {
@@ -178,7 +321,7 @@ struct MotorcycleView: View {
             } label: {
                 HStack {
                     if case .scanning = btState {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(AppTheme.onAccent)
                         Text("Detener búsqueda BLE")
                     } else {
                         Image(systemName: "magnifyingglass")
@@ -189,7 +332,7 @@ struct MotorcycleView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
                 .background(AppTheme.accent)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.onAccent)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
@@ -225,32 +368,36 @@ struct MotorcycleView: View {
     }
 
     private var gattInspectorCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Servicios GATT detectados (\(btService.discoveredCharacteristics.count))")
-                    .font(.headline)
-                    .foregroundStyle(AppTheme.textPrimary)
-                Spacer()
-            }
-
+        let content = VStack(alignment: .leading, spacing: 10) {
             if btService.discoveredCharacteristics.isEmpty {
                 Text("Esperando lista de características del dispositivo...")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textSecondary)
             } else {
-                Text("Asigna la característica de escritura (TX) para enviar datos y opcionalmente Notify (RX) para escuchar respuestas del tablero.")
+                Text(btService.isHeroTIOConnected
+                     ? "Canales Hero TIO asignados automáticamente. Solo cámbialos si usas un adaptador distinto."
+                     : "Asigna la característica de escritura (TX) para enviar datos y opcionalmente Notify (RX) para escuchar respuestas del tablero.")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.textSecondary)
 
                 ForEach(btService.discoveredCharacteristics) { char in
                     let isTx = btService.activeTxCharacteristicUUID == char.characteristicUUID
                     let isNotify = btService.activeNotifyCharacteristicUUID == char.characteristicUUID
+                    let isCreditsRx = btService.activeCreditsRxCharacteristicUUID == char.characteristicUUID
+                    let isCreditsTx = btService.activeCreditsTxCharacteristicUUID == char.characteristicUUID
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(char.characteristicUUID)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            Text(char.characteristicUUID)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if isCreditsRx {
+                                badge("Credits RX", color: AppTheme.success)
+                            } else if isCreditsTx {
+                                badge("Credits TX", color: AppTheme.warning)
+                            }
+                        }
                         Text("Servicio: \(char.serviceUUID) · \(char.propertiesSummary)")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(AppTheme.textTertiary)
@@ -268,7 +415,7 @@ struct MotorcycleView: View {
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
                                         .background(Capsule().fill(isTx ? AppTheme.accent : AppTheme.surfaceElevated))
-                                        .foregroundStyle(isTx ? .white : AppTheme.accent)
+                                        .foregroundStyle(isTx ? AppTheme.onAccent : AppTheme.accent)
                                 }
                             }
                             if char.isNotifiable {
@@ -291,8 +438,34 @@ struct MotorcycleView: View {
                 }
             }
         }
+
+        return Group {
+            if btService.isHeroTIOConnected {
+                DisclosureGroup("Servicios GATT detectados (\(btService.discoveredCharacteristics.count))", isExpanded: $showGATTInspector) {
+                    content.padding(.top, 8)
+                }
+                .font(.headline)
+                .foregroundStyle(AppTheme.textPrimary)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Servicios GATT detectados (\(btService.discoveredCharacteristics.count))")
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.textPrimary)
+                    content
+                }
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .rideCardStyle()
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.2)))
+            .foregroundStyle(color)
     }
 
     private var scannerSection: some View {
@@ -304,7 +477,7 @@ struct MotorcycleView: View {
             if btService.discoveredDevices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. Enciende el switch de tu Xpulse 200 y activa el Bluetooth.")
-                    Text("2. Si ya la vinculaste en Ajustes del iPhone, aparecerá arriba al buscar.")
+                    Text("2. Cuando el tablero muestre \"Pair Waiting Bluetooth\", conéctalo aquí y acepta el PIN que aparece en el tablero.")
                     Text("3. Pulsa \"Buscar Xpulse 200 / tablero BLE\" o usa el modo Simulador.")
                 }
                 .font(.caption)
@@ -324,19 +497,9 @@ struct MotorcycleView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
                                     if device.isAlreadyPaired {
-                                        Text("Vinculado")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(AppTheme.success.opacity(0.2)))
-                                            .foregroundStyle(AppTheme.success)
+                                        badge("Vinculado", color: AppTheme.success)
                                     } else if device.isLikelyXpulseOrMoto {
-                                        Text("Moto / Xpulse")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(AppTheme.accent.opacity(0.2)))
-                                            .foregroundStyle(AppTheme.accent)
+                                        badge("Moto / Xpulse", color: AppTheme.accent)
                                     }
                                 }
                                 Text(device.rssi == 0 ? "Dispositivo emparejado en iOS" : "RSSI: \(device.rssi) dBm")
@@ -366,7 +529,12 @@ struct MotorcycleView: View {
 
     private var heroTint: Color {
         switch btState {
-        case .connected(_, let simulated): return simulated ? AppTheme.info : AppTheme.success
+        case .connected(_, let simulated):
+            if simulated { return AppTheme.info }
+            if btService.isHeroTIOConnected && !btService.heroHandshakeState.isReady {
+                return AppTheme.warning
+            }
+            return AppTheme.success
         case .scanning, .connecting, .discoveringServices: return AppTheme.warning
         case .disconnected, .bluetoothUnavailable: return AppTheme.danger
         case .idle: return AppTheme.textTertiary

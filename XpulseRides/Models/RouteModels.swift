@@ -20,7 +20,8 @@ struct Waypoint: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Normalized turn maneuver types used both in-app and by the BLE dashboard encoder.
+/// Normalized turn maneuver types matching the full Hero RideGuide symbol glossary (20 icons)
+/// while keeping legacy enum raw values intact for saved routes.
 enum ManeuverType: String, Codable, CaseIterable, Sendable {
     case depart
     case straight
@@ -30,9 +31,49 @@ enum ManeuverType: String, Codable, CaseIterable, Sendable {
     case slightRight
     case right
     case sharpRight
-    case uTurn
+    case forkLeft
+    case forkRight
+    case keepLeft
+    case keepRight
+    case merge
+    case rampLeft
+    case rampRight
     case roundabout
+    case roundaboutLeft
+    case roundaboutRight
+    case uTurn
+    case uTurnLeft
+    case uTurnRight
+    case reroute
     case arrive
+
+    var displayName: String {
+        switch self {
+        case .depart: return "Inicio"
+        case .straight: return "Recto"
+        case .slightLeft: return "Gire ligeramente a la izquierda"
+        case .left: return "Girar a la izquierda"
+        case .sharpLeft: return "Gire cerrado a la izquierda"
+        case .slightRight: return "Gire ligeramente a la derecha"
+        case .right: return "Girar a la derecha"
+        case .sharpRight: return "Gire cerrado a la derecha"
+        case .forkLeft: return "Bifurcación hacia la izquierda"
+        case .forkRight: return "Bifurcación hacia la derecha"
+        case .keepLeft: return "Manténgase a la izquierda"
+        case .keepRight: return "Manténgase a la derecha"
+        case .merge: return "Unirse"
+        case .rampLeft: return "Rampa a la izquierda"
+        case .rampRight: return "Rampa a la derecha"
+        case .roundabout: return "Rotonda"
+        case .roundaboutLeft: return "Rotonda a la izquierda"
+        case .roundaboutRight: return "Rotonda a la derecha"
+        case .uTurn: return "Giro en U"
+        case .uTurnLeft: return "Giro en U a la izquierda"
+        case .uTurnRight: return "Giro en U a la derecha"
+        case .reroute: return "Sentido equivocado / Recalcular"
+        case .arrive: return "Destino alcanzado"
+        }
+    }
 
     var systemImage: String {
         switch self {
@@ -44,34 +85,85 @@ enum ManeuverType: String, Codable, CaseIterable, Sendable {
         case .slightRight: return "arrow.up.right"
         case .right: return "arrow.turn.up.right"
         case .sharpRight: return "arrow.uturn.right"
-        case .uTurn: return "arrow.uturn.down"
-        case .roundabout: return "arrow.triangle.2.circlepath"
+        case .forkLeft: return "arrow.triangle.branch"
+        case .forkRight: return "arrow.triangle.branch"
+        case .keepLeft: return "arrow.left"
+        case .keepRight: return "arrow.right"
+        case .merge: return "arrow.triangle.merge"
+        case .rampLeft: return "arrow.up.and.line.horizontal.and.arrow.down"
+        case .rampRight: return "arrow.up.and.line.horizontal.and.arrow.down"
+        case .roundabout, .roundaboutLeft, .roundaboutRight: return "arrow.triangle.2.circlepath"
+        case .uTurn, .uTurnLeft, .uTurnRight: return "arrow.uturn.down"
+        case .reroute: return "arrow.counterclockwise.circle.fill"
         case .arrive: return "flag.checkered"
         }
     }
 
     /// Infers a maneuver icon from a localized turn instruction string returned by MapKit.
     static func infer(from instruction: String) -> ManeuverType {
-        let lower = instruction.lowercased()
+        let lower = instruction
+            .folding(options: .diacriticInsensitive, locale: nil)
+            .lowercased()
+
+        if lower.contains("sentido equivocado") || lower.contains("recalculando") || lower.contains("reroute") || lower.contains("wrong way") {
+            return .reroute
+        }
         if lower.contains("destino") || lower.contains("lleg") || lower.contains("arrive") {
             return .arrive
         }
         if lower.contains("glorieta") || lower.contains("rotonda") || lower.contains("roundabout") {
+            if lower.contains("izquierda") || lower.contains("left") {
+                return .roundaboutLeft
+            }
+            if lower.contains("derecha") || lower.contains("right") {
+                return .roundaboutRight
+            }
             return .roundabout
         }
-        if lower.contains("vuelta en u") || lower.contains("retorno") || lower.contains("u-turn") {
+        if lower.contains("vuelta en u") || lower.contains("giro en u") || lower.contains("retorno") || lower.contains("u-turn") {
+            if lower.contains("derecha") || lower.contains("right") {
+                return .uTurnRight
+            }
+            if lower.contains("izquierda") || lower.contains("left") {
+                return .uTurnLeft
+            }
             return .uTurn
         }
-        if lower.contains("izquierda cerrada") || lower.contains("fuerte a la izquierda") {
+        if lower.contains("bifurcacion") || lower.contains("vifurcacion") || lower.contains("fork") {
+            if lower.contains("izquierda") || lower.contains("left") {
+                return .forkLeft
+            }
+            if lower.contains("derecha") || lower.contains("right") {
+                return .forkRight
+            }
+        }
+        if lower.contains("rampa") || lower.contains("ramp") || lower.contains("toma la salida") || lower.contains("take exit") {
+            if lower.contains("izquierda") || lower.contains("left") {
+                return .rampLeft
+            }
+            if lower.contains("derecha") || lower.contains("right") {
+                return .rampRight
+            }
+        }
+        if lower.contains("incorporate") || lower.contains("unete") || lower.contains("unirse") || lower.contains("merge") {
+            return .merge
+        }
+        if lower.contains("keep left") || lower.contains("carril izquierdo") || lower.contains("permanece a la izquierda") {
+            return .keepLeft
+        }
+        if lower.contains("keep right") || lower.contains("carril derecho") || lower.contains("permanece a la derecha") {
+            return .keepRight
+        }
+        if lower.contains("izquierda cerrada") || lower.contains("fuerte a la izquierda") || lower.contains("sharp left") {
             return .sharpLeft
         }
-        if lower.contains("derecha cerrada") || lower.contains("fuerte a la derecha") {
+        if lower.contains("derecha cerrada") || lower.contains("fuerte a la derecha") || lower.contains("sharp right") {
             return .sharpRight
         }
-        if lower.contains("ligeramente a la izquierda") || lower.contains("mantente a la izquierda") || lower.contains("slight left") {
+        if lower.contains("ligeramente a la izquierda") || lower.contains("mantente a la izquierda") || lower.contains("mantengase a la izquierda") || lower.contains("slight left") {
             return .slightLeft
         }
-        if lower.contains("ligeramente a la derecha") || lower.contains("mantente a la derecha") || lower.contains("slight right") {
+        if lower.contains("ligeramente a la derecha") || lower.contains("mantente a la derecha") || lower.contains("mantengase a la derecha") || lower.contains("slight right") {
             return .slightRight
         }
         if lower.contains("izquierda") || lower.contains("left") {

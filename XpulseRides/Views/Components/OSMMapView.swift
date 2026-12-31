@@ -30,17 +30,19 @@ struct OSMMapView: UIViewRepresentable {
     var showsControls: Bool = true
     var cameraRequest: OSMCameraRequest? = nil
     var routePolyline: [GeoPoint] = []
-    var routeColor: UIColor = UIColor(AppTheme.accent)
+    var routeColor: UIColor = UIColor(AppTheme.routeStroke)
     var routeLineWidth: CGFloat = 5
     var trackPolyline: [GeoPoint] = []
     var trackColor: UIColor = UIColor(AppTheme.info)
     var waypoints: [Waypoint] = []
+    var destinationPin: Waypoint? = nil
     var showStartEndFallbackMarkers: Bool = false
     var pois: [POIItem] = []
     var onRegionChange: ((MKCoordinateRegion) -> Void)? = nil
+    var onMapTap: ((CLLocationCoordinate2D) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onRegionChange: onRegionChange)
+        Coordinator(onRegionChange: onRegionChange, onMapTap: onMapTap)
     }
 
     func makeUIView(context: Context) -> MKMapView {
@@ -62,6 +64,13 @@ struct OSMMapView: UIViewRepresentable {
         config.pointOfInterestFilter = .excludingAll
         config.showsTraffic = false
         mapView.preferredConfiguration = config
+
+        let tapGesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
+        tapGesture.numberOfTapsRequired = 1
+        tapGesture.cancelsTouchesInView = false
+        tapGesture.delegate = context.coordinator
+        mapView.addGestureRecognizer(tapGesture)
+        context.coordinator.tapGesture = tapGesture
 
         let overlay = OSMTileOverlay(style: style)
         context.coordinator.tileOverlay = overlay
@@ -85,6 +94,8 @@ struct OSMMapView: UIViewRepresentable {
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.onRegionChange = onRegionChange
+        context.coordinator.onMapTap = onMapTap
+        context.coordinator.tapGesture?.isEnabled = isInteractive && (onMapTap != nil)
         mapView.showsUserLocation = showsUserLocation
         mapView.isScrollEnabled = isInteractive
         mapView.isZoomEnabled = isInteractive
@@ -111,24 +122,37 @@ struct OSMMapView: UIViewRepresentable {
     }
 
     private func updateOverlaysAndAnnotations(mapView: MKMapView, coordinator: Coordinator) {
-        // Update route polyline only when coordinates or style actually change
+        // Update route polyline (with a dark obsidian casing underneath for crisp contrast over light OSM tiles)
         let routeKey = Self.polylineSignature(routePolyline) + "|\(routeLineWidth)|\(routeColor.description)"
         if coordinator.lastRouteKey != routeKey {
             coordinator.lastRouteKey = routeKey
+            if let oldCasing = coordinator.routeCasingOverlay {
+                mapView.removeOverlay(oldCasing)
+                coordinator.routeCasingOverlay = nil
+            }
             if let old = coordinator.routeOverlay {
                 mapView.removeOverlay(old)
                 coordinator.routeOverlay = nil
             }
             if routePolyline.count > 1 {
                 let coords = routePolyline.map(\.coordinate)
+                let casing = TaggedPolyline(coordinates: coords, count: coords.count)
+                casing.kind = .route
+                casing.strokeColor = UIColor(AppTheme.background).withAlphaComponent(0.92)
+                casing.lineWidth = routeLineWidth + 3.5
+
                 let poly = TaggedPolyline(coordinates: coords, count: coords.count)
                 poly.kind = .route
                 poly.strokeColor = routeColor
                 poly.lineWidth = routeLineWidth
+
+                coordinator.routeCasingOverlay = casing
                 coordinator.routeOverlay = poly
                 if let tiles = coordinator.tileOverlay {
-                    mapView.insertOverlay(poly, above: tiles)
+                    mapView.insertOverlay(casing, above: tiles)
+                    mapView.insertOverlay(poly, above: casing)
                 } else {
+                    mapView.addOverlay(casing, level: .aboveLabels)
                     mapView.addOverlay(poly, level: .aboveLabels)
                 }
             }
@@ -202,6 +226,28 @@ struct OSMMapView: UIViewRepresentable {
             mapView.addAnnotations(coordinator.waypointAnnotations)
         }
 
+        // Update temporary tapped destination pin independently
+        let destKey = destinationPin.map { "\($0.id.uuidString)|\($0.name)|\($0.point.latitude),\($0.point.longitude)" } ?? ""
+        if coordinator.lastDestinationPinKey != destKey {
+            coordinator.lastDestinationPinKey = destKey
+            if let oldPin = coordinator.destinationAnnotation {
+                mapView.removeAnnotation(oldPin)
+                coordinator.destinationAnnotation = nil
+            }
+            if let destinationPin {
+                let ann = OSMMarkerAnnotation(
+                    coordinate: destinationPin.coordinate,
+                    title: destinationPin.name,
+                    subtitle: destinationPin.subtitle.isEmpty ? nil : destinationPin.subtitle,
+                    systemImage: "flag.checkered",
+                    tintColor: UIColor(AppTheme.accent),
+                    displayPriority: .required
+                )
+                coordinator.destinationAnnotation = ann
+                mapView.addAnnotation(ann)
+            }
+        }
+
         let poiKey = pois.map { $0.id.uuidString }.joined(separator: ",")
         if coordinator.lastPOIKey != poiKey {
             coordinator.lastPOIKey = poiKey
@@ -235,23 +281,70 @@ struct OSMMapView: UIViewRepresentable {
         return "\(points.count):\(first.latitude),\(first.longitude):\(last.latitude),\(last.longitude)"
     }
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var onRegionChange: ((MKCoordinateRegion) -> Void)?
+        var onMapTap: ((CLLocationCoordinate2D) -> Void)?
+        var tapGesture: UITapGestureRecognizer?
         var tileOverlay: OSMTileOverlay?
         var currentStyle: OSMMapStyle = .standard
+        var routeCasingOverlay: TaggedPolyline?
         var routeOverlay: TaggedPolyline?
         var trackOverlay: TaggedPolyline?
         var waypointAnnotations: [MKAnnotation] = []
+        var destinationAnnotation: MKAnnotation?
         var poiAnnotations: [MKAnnotation] = []
 
         var lastCameraRequestId: String?
         var lastRouteKey: String = ""
         var lastTrackKey: String = ""
         var lastWaypointKey: String = ""
+        var lastDestinationPinKey: String = ""
         var lastPOIKey: String = ""
 
-        init(onRegionChange: ((MKCoordinateRegion) -> Void)?) {
+        init(
+            onRegionChange: ((MKCoordinateRegion) -> Void)?,
+            onMapTap: ((CLLocationCoordinate2D) -> Void)?
+        ) {
             self.onRegionChange = onRegionChange
+            self.onMapTap = onMapTap
+        }
+
+        @objc func handleMapTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended,
+                  let mapView = gesture.view as? MKMapView,
+                  let onMapTap else { return }
+            let point = gesture.location(in: mapView)
+            let coordinate = mapView.convert(point, toCoordinateFrom: mapView)
+            guard CLLocationCoordinate2DIsValid(coordinate) else { return }
+            onMapTap(coordinate)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var current: UIView? = touch.view
+            while let view = current {
+                if view is MKAnnotationView || view is UIControl {
+                    return false
+                }
+                current = view.superview
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if let tap = otherGestureRecognizer as? UITapGestureRecognizer, tap.numberOfTapsRequired == 2 {
+                return true
+            }
+            return false
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
@@ -303,7 +396,7 @@ final class TaggedPolyline: MKPolyline {
         case track
     }
     var kind: Kind = .route
-    var strokeColor: UIColor = UIColor(AppTheme.accent)
+    var strokeColor: UIColor = UIColor(AppTheme.routeStroke)
     var lineWidth: CGFloat = 5
 }
 

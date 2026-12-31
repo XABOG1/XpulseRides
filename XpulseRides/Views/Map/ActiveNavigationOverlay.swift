@@ -7,21 +7,37 @@ struct ActiveNavigationOverlay: View {
         HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(AppTheme.accent)
+                    .fill(appState.isRecalculatingRoute ? AppTheme.warning : AppTheme.accent)
                     .frame(width: 60, height: 60)
-                Image(systemName: appState.currentInstruction?.maneuver.systemImage ?? "arrow.up")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(.white)
+                if appState.isRecalculatingRoute {
+                    ProgressView()
+                        .tint(AppTheme.onAccent)
+                        .scaleEffect(1.2)
+                } else {
+                    Image(systemName: appState.currentInstruction?.maneuver.systemImage ?? "arrow.up")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(AppTheme.onAccent)
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(RideFormatters.distance(meters: appState.distanceToNextTurnMeters))
-                    .font(.title2.weight(.heavy).monospacedDigit())
-                    .foregroundStyle(AppTheme.textPrimary)
-                Text(appState.currentInstruction?.instruction ?? "Continúa por la ruta")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(2)
+                if appState.isRecalculatingRoute {
+                    Text("Recalculando...")
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(AppTheme.warning)
+                    Text("Buscando nueva ruta desde tu ubicación")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(2)
+                } else {
+                    Text(RideFormatters.distance(meters: appState.distanceToNextTurnMeters))
+                        .font(.title2.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(appState.currentInstruction?.instruction ?? "Continúa por la ruta")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(2)
+                }
             }
 
             Spacer()
@@ -70,7 +86,7 @@ struct ActiveNavigationBottomBar: View {
             } label: {
                 Text("Finalizar")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onAccent)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(AppTheme.danger)

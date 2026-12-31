@@ -44,6 +44,8 @@ final class AppState: ObservableObject {
     @Published private(set) var distanceToNextTurnMeters: Double = 0
     @Published private(set) var remainingDistanceMeters: Double = 0
     @Published private(set) var remainingDurationSeconds: TimeInterval = 0
+    @Published private(set) var isOffRoute: Bool = false
+    @Published private(set) var isRecalculatingRoute: Bool = false
     @Published var draftPreviewRoute: PlannedRoute?
     @Published var currentMapRegion: MKCoordinateRegion?
 
@@ -62,7 +64,18 @@ final class AppState: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var toastDismissTask: Task<Void, Never>?
+    private var rerouteTask: Task<Void, Never>?
+    private var offRouteSampleCount: Int = 0
+    private var nextWaypointIndex: Int = 1
+    private var lastRerouteAttemptAt: Date?
     private var hasAppeared = false
+
+    private static let offRouteThresholdMeters: Double = 55
+    private static let immediateRerouteThresholdMeters: Double = 100
+    private static let maxAccuracyForRerouteMeters: Double = 50
+    private static let minOffRouteSamples: Int = 2
+    private static let rerouteCooldownSeconds: TimeInterval = 8
+    private static let waypointReachedRadiusMeters: Double = 55
 
     init(store: LocalStore = LocalStore()) {
         self.store = store
@@ -165,6 +178,14 @@ final class AppState: ObservableObject {
             _ = finalizeActiveRecording(silent: true)
         }
 
+        rerouteTask?.cancel()
+        rerouteTask = nil
+        offRouteSampleCount = 0
+        lastRerouteAttemptAt = nil
+        isOffRoute = false
+        isRecalculatingRoute = false
+        nextWaypointIndex = route.waypoints.count > 1 ? 1 : 0
+
         activeRoute = route
         draftPreviewRoute = nil
         currentStepIndex = 0
@@ -190,6 +211,14 @@ final class AppState: ObservableObject {
 
     func stopNavigation(arrived: Bool = false) {
         guard activeRoute != nil else { return }
+        rerouteTask?.cancel()
+        rerouteTask = nil
+        offRouteSampleCount = 0
+        lastRerouteAttemptAt = nil
+        isOffRoute = false
+        isRecalculatingRoute = false
+        nextWaypointIndex = 1
+
         let savedTrip = finalizeActiveRecording(silent: true)
         activeRoute = nil
         currentStepIndex = 0
@@ -226,6 +255,8 @@ final class AppState: ObservableObject {
         if connected {
             if isSimulated {
                 showToast("Simulador de tablero conectado")
+            } else if bluetoothService.isHeroTIOConnected {
+                showToast("Hero RideGuide detectado: iniciando enlace...")
             } else if bluetoothService.needsTXCharacteristicSelection {
                 showToast("Conectado. Selecciona la característica TX en Moto.")
             } else {
@@ -269,6 +300,14 @@ final class AppState: ObservableObject {
             return
         }
 
+        // Advance unvisited intermediate stops so rerouting only targets remaining stops.
+        if nextWaypointIndex < route.waypoints.count - 1 {
+            while nextWaypointIndex < route.waypoints.count - 1 &&
+                    sample.distance(to: route.waypoints[nextWaypointIndex].point) < Self.waypointReachedRadiusMeters {
+                nextWaypointIndex += 1
+            }
+        }
+
         // Look ahead up to 3 steps so navigation recovers cleanly if a rider bypasses a turn.
         let maxLookAhead = min(route.instructions.count - 1, currentStepIndex + 3)
         if currentStepIndex < maxLookAhead {
@@ -285,6 +324,29 @@ final class AppState: ObservableObject {
         let upcomingStep = route.instructions[nextIndex]
         let distToNext = sample.distance(to: upcomingStep.anchorPoint)
 
+        // Detect off-route deviation against the full planned polyline (ignore inaccurate cell/Wi-Fi fixes).
+        let isNearDestination = (nextIndex == route.instructions.count - 1 && distToNext < 35)
+        let hasUsableAccuracy = (sample.horizontalAccuracyMeters ?? 0) <= Self.maxAccuracyForRerouteMeters
+        if !isNearDestination && hasUsableAccuracy && !route.polyline.isEmpty {
+            let distFromPolyline = GeoPoint.minimumDistance(from: sample, toPolyline: route.polyline)
+            if distFromPolyline > Self.offRouteThresholdMeters {
+                offRouteSampleCount += 1
+                isOffRoute = true
+                let shouldRerouteImmediately = distFromPolyline > Self.immediateRerouteThresholdMeters
+                if !isRecalculatingRoute && (offRouteSampleCount >= Self.minOffRouteSamples || shouldRerouteImmediately) {
+                    let now = Date()
+                    let cooldownElapsed = lastRerouteAttemptAt.map { now.timeIntervalSince($0) >= Self.rerouteCooldownSeconds } ?? true
+                    if cooldownElapsed {
+                        recalculateActiveRoute(from: sample, route: route)
+                        return
+                    }
+                }
+            } else {
+                offRouteSampleCount = 0
+                isOffRoute = false
+            }
+        }
+
         distanceToNextTurnMeters = distToNext
 
         var remDist = distToNext
@@ -300,23 +362,112 @@ final class AppState: ObservableObject {
             : 0
         remainingDurationSeconds = route.expectedDurationSeconds * progressRatio
 
-        pushDashboardFrame(instruction: upcomingStep, distanceToTurn: distToNext)
-        voiceService.announce(stepId: upcomingStep.id, instruction: upcomingStep.instruction, distanceMeters: distToNext)
+        if !isRecalculatingRoute {
+            pushDashboardFrame(instruction: upcomingStep, distanceToTurn: distToNext)
+            voiceService.announce(stepId: upcomingStep.id, instruction: upcomingStep.instruction, distanceMeters: distToNext)
+        }
 
         if nextIndex == route.instructions.count - 1 && distToNext < 25 {
             stopNavigation(arrived: true)
         }
     }
 
+    /// Recalculates the active route from the rider's current GPS position through all unvisited stops.
+    private func recalculateActiveRoute(from sample: GeoPoint, route: PlannedRoute) {
+        let remainingStops: [Waypoint]
+        if route.waypoints.count >= 2 {
+            let safeStart = min(max(1, nextWaypointIndex), route.waypoints.count - 1)
+            remainingStops = Array(route.waypoints[safeStart...])
+        } else if let last = route.waypoints.last {
+            remainingStops = [last]
+        } else {
+            return
+        }
+        guard !remainingStops.isEmpty else { return }
+
+        let origin = Waypoint(
+            name: "Ubicación actual",
+            subtitle: String(format: "%.4f, %.4f", sample.latitude, sample.longitude),
+            point: sample
+        )
+        let newWaypoints = [origin] + remainingStops
+        let originalId = route.id
+
+        lastRerouteAttemptAt = Date()
+        isRecalculatingRoute = true
+
+        // Immediately show the reroute icon ("B") on the Hero Xpulse 200 dashboard.
+        let reroutePayload = DashboardTurnPayload(
+            maneuver: .reroute,
+            distanceToTurnMeters: 0,
+            remainingDistanceMeters: Int(max(0, remainingDistanceMeters).rounded()),
+            etaSeconds: Int(max(0, remainingDurationSeconds).rounded()),
+            roadName: "Recalculando",
+            currentSpeedKmh: Int(max(0, locationService.currentSpeedKmh).rounded()),
+            isNavigating: true,
+            roundaboutExit: 0,
+            isGPSLost: false,
+            arrivalDate: Date().addingTimeInterval(max(0, remainingDurationSeconds))
+        )
+        bluetoothService.send(reroutePayload)
+        voiceService.speak("Fuera de ruta. Recalculando.")
+        showToast("Fuera de ruta. Recalculando...")
+
+        rerouteTask?.cancel()
+        rerouteTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var updatedRoute = try await self.routingService.calculateRoute(
+                    name: route.name,
+                    waypoints: newWaypoints
+                )
+                guard !Task.isCancelled, self.activeRoute?.id == originalId else { return }
+
+                updatedRoute.id = originalId
+                updatedRoute.notes = route.notes
+                updatedRoute.isFavorite = route.isFavorite
+                updatedRoute.createdAt = route.createdAt
+
+                self.activeRoute = updatedRoute
+                self.currentStepIndex = 0
+                self.nextWaypointIndex = updatedRoute.waypoints.count > 1 ? 1 : 0
+                self.offRouteSampleCount = 0
+                self.isOffRoute = false
+                self.isRecalculatingRoute = false
+                self.remainingDistanceMeters = updatedRoute.totalDistanceMeters
+                self.remainingDurationSeconds = updatedRoute.expectedDurationSeconds
+                self.distanceToNextTurnMeters = updatedRoute.instructions.first?.distanceMeters ?? 0
+
+                self.voiceService.reset()
+                if let first = self.currentInstruction {
+                    self.pushDashboardFrame(instruction: first, distanceToTurn: self.distanceToNextTurnMeters)
+                    self.voiceService.speak("Ruta recalculada. \(first.instruction)")
+                } else {
+                    self.voiceService.speak("Ruta recalculada.")
+                }
+                self.showToast("Ruta recalculada")
+            } catch {
+                guard !Task.isCancelled, self.activeRoute?.id == originalId else { return }
+                self.isRecalculatingRoute = false
+                self.offRouteSampleCount = 0
+                self.showToast("No se pudo recalcular la ruta")
+            }
+        }
+    }
+
     private func pushDashboardFrame(instruction: TurnInstruction, distanceToTurn: Double) {
+        let etaSec = max(0, remainingDurationSeconds)
         let payload = DashboardTurnPayload(
             maneuver: instruction.maneuver,
             distanceToTurnMeters: Int(max(0, distanceToTurn).rounded()),
             remainingDistanceMeters: Int(max(0, remainingDistanceMeters).rounded()),
-            etaSeconds: Int(max(0, remainingDurationSeconds).rounded()),
+            etaSeconds: Int(etaSec.rounded()),
             roadName: instruction.instruction,
             currentSpeedKmh: Int(max(0, locationService.currentSpeedKmh).rounded()),
-            isNavigating: true
+            isNavigating: true,
+            roundaboutExit: 0,
+            isGPSLost: locationService.currentLocation == nil,
+            arrivalDate: Date().addingTimeInterval(etaSec)
         )
         bluetoothService.send(payload)
     }

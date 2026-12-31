@@ -1,19 +1,24 @@
 import CoreLocation
+import MapKit
 import SwiftUI
 
 struct RoutePlannerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
 
+    var initialDestination: Waypoint? = nil
     let onRouteCalculated: (PlannedRoute) -> Void
 
+    @StateObject private var autocomplete = AddressAutocompleteService()
     @State private var routeName = ""
     @State private var waypoints: [Waypoint] = []
     @State private var searchQuery = ""
-    @State private var searchResults: [Waypoint] = []
-    @State private var isSearching = false
+    @State private var fallbackResults: [Waypoint] = []
+    @State private var isManualSearching = false
+    @State private var isResolvingSuggestion = false
     @State private var isCalculating = false
     @State private var errorMessage: String?
+    @State private var didSeedInitialStops = false
 
     var body: some View {
         NavigationStack {
@@ -35,6 +40,7 @@ struct RoutePlannerSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(stop.name)
                                         .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
                                     if !stop.subtitle.isEmpty {
                                         Text(stop.subtitle)
                                             .font(.caption)
@@ -69,54 +75,110 @@ struct RoutePlannerSheet: View {
                     }
                 }
 
-                Section("Buscar lugar o parada") {
-                    HStack(spacing: 8) {
-                        TextField("Ciudad, dirección o punto de interés...", text: $searchQuery)
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(AppTheme.accent)
+                        TextField("Dirección, calle o lugar (ej. Carrera 21 #23-57)", text: $searchQuery)
                             .submitLabel(.search)
-                            .onSubmit {
-                                performSearch()
+                            .autocorrectionDisabled()
+                            .onChange(of: searchQuery) { _, newValue in
+                                errorMessage = nil
+                                fallbackResults = []
+                                autocomplete.region = appState.currentMapRegion ?? defaultUserRegion()
+                                autocomplete.updateQuery(newValue)
                             }
-                        Button {
-                            performSearch()
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundStyle(AppTheme.accent)
+                            .onSubmit {
+                                performManualSearch()
+                            }
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                                fallbackResults = []
+                                autocomplete.clear()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .disabled(searchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
 
-                    if isSearching {
-                        HStack {
+                    if autocomplete.isSearching || isManualSearching || isResolvingSuggestion {
+                        HStack(spacing: 8) {
                             ProgressView()
-                            Text("Buscando lugares...")
+                                .tint(AppTheme.accent)
+                            Text(isResolvingSuggestion ? "Agregando dirección..." : "Buscando sugerencias...")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
                     }
 
-                    ForEach(searchResults) { candidate in
+                    // Live autocomplete suggestions as the rider types
+                    ForEach(autocomplete.suggestions) { suggestion in
                         Button {
-                            waypoints.append(candidate)
-                            searchResults = []
-                            searchQuery = ""
+                            selectSuggestion(suggestion)
                         } label: {
-                            HStack {
+                            HStack(spacing: 12) {
+                                Image(systemName: "mappin.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accent)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(candidate.name)
-                                        .font(.subheadline.weight(.medium))
+                                    Text(suggestion.title)
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
-                                    if !candidate.subtitle.isEmpty {
-                                        Text(candidate.subtitle)
+                                        .lineLimit(1)
+                                    if !suggestion.subtitle.isEmpty {
+                                        Text(suggestion.subtitle)
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.textSecondary)
+                                            .lineLimit(2)
                                     }
                                 }
                                 Spacer()
                                 Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.accent.opacity(0.85))
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(isResolvingSuggestion)
+                    }
+
+                    // Fallback full search results when pressing Search on keyboard
+                    if autocomplete.suggestions.isEmpty {
+                        ForEach(fallbackResults) { candidate in
+                            Button {
+                                waypoints.append(candidate)
+                                fallbackResults = []
+                                searchQuery = ""
+                                autocomplete.clear()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .foregroundStyle(AppTheme.info)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(candidate.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                        if !candidate.subtitle.isEmpty {
+                                            Text(candidate.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "plus.circle.fill")
+                                        .foregroundStyle(AppTheme.accent)
+                                }
                             }
                         }
                     }
+                } header: {
+                    Text("Buscar destino o parada")
+                } footer: {
+                    Text("Escribe al menos 2 caracteres para ver sugerencias en tiempo real.")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textTertiary)
                 }
 
                 if let errorMessage {
@@ -135,7 +197,7 @@ struct RoutePlannerSheet: View {
                             Spacer()
                             if isCalculating {
                                 ProgressView()
-                                    .tint(.white)
+                                    .tint(AppTheme.onAccent)
                                 Text("Calculando...")
                                     .padding(.leading, 8)
                             } else {
@@ -145,13 +207,15 @@ struct RoutePlannerSheet: View {
                             }
                             Spacer()
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(waypoints.count >= 2 ? AppTheme.onAccent : AppTheme.textTertiary)
                         .padding(.vertical, 6)
                     }
                     .listRowBackground(waypoints.count >= 2 ? AppTheme.accent : AppTheme.surfaceElevated)
                     .disabled(waypoints.count < 2 || isCalculating)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle("Planear ruta")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -160,6 +224,9 @@ struct RoutePlannerSheet: View {
                 }
             }
             .onAppear {
+                autocomplete.region = appState.currentMapRegion ?? defaultUserRegion()
+                guard !didSeedInitialStops else { return }
+                didSeedInitialStops = true
                 if waypoints.isEmpty, let loc = appState.locationService.currentLocation {
                     waypoints.append(
                         Waypoint(
@@ -169,8 +236,19 @@ struct RoutePlannerSheet: View {
                         )
                     )
                 }
+                if let initialDestination {
+                    waypoints.append(initialDestination)
+                }
             }
         }
+    }
+
+    private func defaultUserRegion() -> MKCoordinateRegion? {
+        guard let loc = appState.locationService.currentLocation else { return nil }
+        return MKCoordinateRegion(
+            center: loc.coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.12, longitudeDelta: 0.12)
+        )
     }
 
     private func stopIcon(for index: Int) -> String {
@@ -205,17 +283,39 @@ struct RoutePlannerSheet: View {
         )
     }
 
-    private func performSearch() {
+    private func selectSuggestion(_ suggestion: AddressSuggestion) {
         errorMessage = nil
-        isSearching = true
-        let region = appState.currentMapRegion
+        isResolvingSuggestion = true
         Task {
-            defer { isSearching = false }
+            defer { isResolvingSuggestion = false }
             do {
-                let results = try await appState.routingService.searchPlaces(query: searchQuery, region: region)
-                searchResults = results
-                if results.isEmpty {
-                    errorMessage = "No se encontraron coincidencias para \"\(searchQuery)\"."
+                if let waypoint = try await autocomplete.resolve(suggestion) {
+                    waypoints.append(waypoint)
+                    searchQuery = ""
+                    fallbackResults = []
+                    autocomplete.clear()
+                } else {
+                    errorMessage = "No se pudo obtener la ubicación exacta de \"\(suggestion.title)\"."
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func performManualSearch() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        errorMessage = nil
+        isManualSearching = true
+        let region = appState.currentMapRegion ?? defaultUserRegion()
+        Task {
+            defer { isManualSearching = false }
+            do {
+                let results = try await appState.routingService.searchPlaces(query: trimmed, region: region)
+                fallbackResults = results
+                if results.isEmpty && autocomplete.suggestions.isEmpty {
+                    errorMessage = "No se encontraron coincidencias para \"\(trimmed)\"."
                 }
             } catch {
                 errorMessage = error.localizedDescription
