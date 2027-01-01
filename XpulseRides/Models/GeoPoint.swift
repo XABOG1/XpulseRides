@@ -63,9 +63,17 @@ struct GeoPoint: Codable, Hashable, Sendable {
         return earthRadius * c
     }
 
-    /// Shortest distance in meters from this point to the line segment [start, end],
-    /// computed via local equirectangular projection (accurate to sub-centimeter at road scales).
-    func distance(toSegmentStart start: GeoPoint, end: GeoPoint) -> Double {
+    /// Result of projecting a geographic coordinate onto a route polyline.
+    struct PolylineProjection: Equatable, Sendable {
+        let segmentIndex: Int
+        let segmentFraction: Double
+        let closestPoint: GeoPoint
+        let distanceFromPolylineMeters: Double
+        let distanceAlongRouteMeters: Double
+    }
+
+    /// Projects this point onto the segment [start, end] using local equirectangular coordinates.
+    private func projectOntoSegment(start: GeoPoint, end: GeoPoint) -> (t: Double, closest: GeoPoint, distance: Double) {
         let refLatRad = latitude * .pi / 180.0
         let metersPerDegLat = 111_132.92
         let metersPerDegLon = 111_412.84 * cos(refLatRad)
@@ -79,14 +87,24 @@ struct GeoPoint: Codable, Hashable, Sendable {
         let aby = by - ay
         let abLenSq = abx * abx + aby * aby
         guard abLenSq > 0.0001 else {
-            return hypot(ax, ay)
+            return (0.0, start, hypot(ax, ay))
         }
 
         // Project origin (this point) onto segment AB, clamped to [0, 1].
         let t = min(1.0, max(0.0, -(ax * abx + ay * aby) / abLenSq))
         let closestX = ax + t * abx
         let closestY = ay + t * aby
-        return hypot(closestX, closestY)
+        let closest = GeoPoint(
+            latitude: start.latitude + (end.latitude - start.latitude) * t,
+            longitude: start.longitude + (end.longitude - start.longitude) * t
+        )
+        return (t, closest, hypot(closestX, closestY))
+    }
+
+    /// Shortest distance in meters from this point to the line segment [start, end],
+    /// computed via local equirectangular projection (accurate to sub-centimeter at road scales).
+    func distance(toSegmentStart start: GeoPoint, end: GeoPoint) -> Double {
+        projectOntoSegment(start: start, end: end).distance
     }
 
     /// Shortest distance in meters from `point` to any segment of `polyline`.
@@ -106,6 +124,16 @@ struct GeoPoint: Codable, Hashable, Sendable {
         return best
     }
 
+    /// Cumulative distances in meters at each vertex of `polyline`.
+    static func cumulativeDistances(of polyline: [GeoPoint]) -> [Double] {
+        guard !polyline.isEmpty else { return [] }
+        var result = Array(repeating: 0.0, count: polyline.count)
+        for index in 1..<polyline.count {
+            result[index] = result[index - 1] + polyline[index - 1].distance(to: polyline[index])
+        }
+        return result
+    }
+
     /// Computes cumulative path distance in meters across an ordered list of points.
     static func totalDistance(of points: [GeoPoint]) -> Double {
         guard points.count > 1 else { return 0 }
@@ -114,6 +142,82 @@ struct GeoPoint: Codable, Hashable, Sendable {
             total += points[index - 1].distance(to: points[index])
         }
         return total
+    }
+
+    /// Projects `point` onto `polyline`, optionally restricting search to a local window starting at
+    /// `startSegmentIndex` so self-overlapping routes progress monotonically without jumping ahead.
+    static func project(
+        point: GeoPoint,
+        ontoPolyline polyline: [GeoPoint],
+        cumulativeDistances cachedCumulative: [Double]? = nil,
+        startSegmentIndex: Int = 0,
+        endSegmentIndex: Int? = nil
+    ) -> PolylineProjection? {
+        guard !polyline.isEmpty else { return nil }
+        if polyline.count == 1 {
+            return PolylineProjection(
+                segmentIndex: 0,
+                segmentFraction: 0,
+                closestPoint: polyline[0],
+                distanceFromPolylineMeters: point.distance(to: polyline[0]),
+                distanceAlongRouteMeters: 0
+            )
+        }
+
+        let cumulative = cachedCumulative ?? cumulativeDistances(of: polyline)
+        let maxSeg = polyline.count - 2
+        let lower = min(max(0, startSegmentIndex), maxSeg)
+        let upper = min(max(lower, endSegmentIndex ?? maxSeg), maxSeg)
+
+        var bestSeg = lower
+        var bestT = 0.0
+        var bestClosest = polyline[lower]
+        var bestDist = Double.infinity
+
+        for segIndex in lower...upper {
+            let start = polyline[segIndex]
+            let end = polyline[segIndex + 1]
+            let proj = point.projectOntoSegment(start: start, end: end)
+            if proj.distance < bestDist {
+                bestDist = proj.distance
+                bestSeg = segIndex
+                bestT = proj.t
+                bestClosest = proj.closest
+            }
+        }
+
+        let segLength = cumulative[bestSeg + 1] - cumulative[bestSeg]
+        let along = cumulative[bestSeg] + segLength * bestT
+        return PolylineProjection(
+            segmentIndex: bestSeg,
+            segmentFraction: bestT,
+            closestPoint: bestClosest,
+            distanceFromPolylineMeters: bestDist,
+            distanceAlongRouteMeters: along
+        )
+    }
+
+    /// Interpolates the coordinate along `polyline` located at `targetDistance` meters from the start.
+    static func point(alongPolyline polyline: [GeoPoint], atDistance targetDistance: Double) -> GeoPoint? {
+        guard let first = polyline.first else { return nil }
+        guard polyline.count > 1, targetDistance > 0 else { return first }
+
+        var walked = 0.0
+        for index in 1..<polyline.count {
+            let start = polyline[index - 1]
+            let end = polyline[index]
+            let segLen = start.distance(to: end)
+            if walked + segLen >= targetDistance {
+                guard segLen > 0.0001 else { return end }
+                let t = min(1.0, max(0.0, (targetDistance - walked) / segLen))
+                return GeoPoint(
+                    latitude: start.latitude + (end.latitude - start.latitude) * t,
+                    longitude: start.longitude + (end.longitude - start.longitude) * t
+                )
+            }
+            walked += segLen
+        }
+        return polyline.last
     }
 
     /// Initial forward azimuth (bearing) in degrees [0, 360) from this point to another.

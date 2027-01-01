@@ -72,6 +72,8 @@ final class AppState: ObservableObject {
     private var offRouteStartedAt: Date?
     private var nextWaypointIndex: Int = 1
     private var lastRerouteAttemptAt: Date?
+    private var cachedPolylineCumulativeDistances: [Double] = []
+    private var lastMatchedSegmentIndex: Int = 0
     private var hasAppeared = false
 
     private static let straightStretchThresholdMeters: Double = 250
@@ -160,16 +162,11 @@ final class AppState: ObservableObject {
         activeRoute != nil
     }
 
-    /// Upcoming maneuver instruction from the route plan.
+    /// Upcoming maneuver instruction anchored to its exact turn coordinate along the route.
     var currentInstruction: TurnInstruction? {
         guard let route = activeRoute, !route.instructions.isEmpty else { return nil }
-        let displayIndex: Int
-        if currentStepIndex + 1 < route.instructions.count {
-            displayIndex = currentStepIndex + 1
-        } else {
-            displayIndex = min(max(0, currentStepIndex), route.instructions.count - 1)
-        }
-        return route.instructions[displayIndex]
+        let safeIndex = min(max(0, currentStepIndex), route.instructions.count - 1)
+        return route.instructions[safeIndex]
     }
 
     /// True when the rider is riding straight far from the next turn and should see "Recto" (`G`)
@@ -245,6 +242,9 @@ final class AppState: ObservableObject {
             _ = finalizeActiveRecording(silent: true)
         }
 
+        let normalizedRoute = route.withNormalizedNavigationAnchors()
+        let cumulative = GeoPoint.cumulativeDistances(of: normalizedRoute.polyline)
+
         rerouteTask?.cancel()
         rerouteTask = nil
         offRouteSampleCount = 0
@@ -253,20 +253,43 @@ final class AppState: ObservableObject {
         isOffRoute = false
         isRecalculatingRoute = false
         distanceFromRouteMeters = 0
-        nextWaypointIndex = route.waypoints.count > 1 ? 1 : 0
+        nextWaypointIndex = normalizedRoute.waypoints.count > 1 ? 1 : 0
+        cachedPolylineCumulativeDistances = cumulative
+        lastMatchedSegmentIndex = 0
 
-        activeRoute = route
+        activeRoute = normalizedRoute
         draftPreviewRoute = nil
         currentStepIndex = 0
-        remainingDistanceMeters = route.totalDistanceMeters
-        remainingDurationSeconds = route.expectedDurationSeconds
-        distanceToNextTurnMeters = route.instructions.first?.distanceMeters ?? 0
+
+        let polylineLen = cumulative.last ?? 0
+        let baseDistance = polylineLen > 0 ? polylineLen : normalizedRoute.totalDistanceMeters
+
+        if let currentLoc = locationService.currentLocation {
+            let initialSnapshot = NavigationProgressTracker.evaluate(
+                sample: GeoPoint(location: currentLoc),
+                route: normalizedRoute,
+                cumulativePolylineDistances: cumulative,
+                currentStepIndex: 0,
+                lastMatchedSegmentIndex: 0
+            )
+            currentStepIndex = initialSnapshot.stepIndex
+            lastMatchedSegmentIndex = initialSnapshot.matchedSegmentIndex
+            distanceToNextTurnMeters = initialSnapshot.distanceToNextTurnMeters
+            remainingDistanceMeters = initialSnapshot.remainingDistanceMeters
+            let ratio = baseDistance > 0 ? min(1.0, max(0.0, initialSnapshot.remainingDistanceMeters / baseDistance)) : 0
+            remainingDurationSeconds = normalizedRoute.expectedDurationSeconds * ratio
+        } else {
+            let firstStep = normalizedRoute.instructions[0]
+            remainingDistanceMeters = baseDistance
+            remainingDurationSeconds = normalizedRoute.expectedDurationSeconds
+            distanceToNextTurnMeters = firstStep.distanceAlongRouteMeters ?? firstStep.distanceMeters
+        }
 
         voiceService.reset()
         voiceService.isEnabled = settings.voiceGuidanceEnabled
         locationService.requestAlwaysAuthorization()
         locationService.setHighAccuracyBackgroundTracking(true)
-        recorderService.start(mode: .guided, title: route.name, routeId: route.id)
+        recorderService.start(mode: .guided, title: normalizedRoute.name, routeId: normalizedRoute.id)
 
         if let first = currentInstruction {
             pushDashboardFrame(instruction: first, distanceToTurn: distanceToNextTurnMeters)
@@ -274,13 +297,13 @@ final class AppState: ObservableObject {
         }
 
         lockScreenService.start(
-            routeName: route.name,
+            routeName: normalizedRoute.name,
             initialState: buildLockScreenState(),
             enabled: settings.showLockScreenNavigation
         )
 
         selectedTab = .map
-        showToast("Navegación iniciada: \(route.name)")
+        showToast("Navegación iniciada: \(normalizedRoute.name)")
         return true
     }
 
@@ -295,6 +318,8 @@ final class AppState: ObservableObject {
         isRecalculatingRoute = false
         distanceFromRouteMeters = 0
         nextWaypointIndex = 1
+        cachedPolylineCumulativeDistances = []
+        lastMatchedSegmentIndex = 0
 
         let savedTrip = finalizeActiveRecording(silent: true)
         activeRoute = nil
@@ -447,43 +472,33 @@ final class AppState: ObservableObject {
             }
         }
 
-        // Look ahead up to 4 steps so navigation recovers cleanly if a rider bypasses a turn.
-        let maxLookAhead = min(route.instructions.count - 1, currentStepIndex + 4)
-        if currentStepIndex < maxLookAhead {
-            for candidateIndex in stride(from: maxLookAhead, through: currentStepIndex + 1, by: -1) {
-                let candidate = route.instructions[candidateIndex]
-                if sample.distance(to: candidate.anchorPoint) < 40 {
-                    currentStepIndex = candidateIndex
-                    break
-                }
-            }
-        }
+        let progress = NavigationProgressTracker.evaluate(
+            sample: sample,
+            route: route,
+            cumulativePolylineDistances: cachedPolylineCumulativeDistances.isEmpty ? nil : cachedPolylineCumulativeDistances,
+            currentStepIndex: currentStepIndex,
+            lastMatchedSegmentIndex: lastMatchedSegmentIndex
+        )
+        currentStepIndex = progress.stepIndex
+        lastMatchedSegmentIndex = progress.matchedSegmentIndex
+        distanceToNextTurnMeters = progress.distanceToNextTurnMeters
+        remainingDistanceMeters = progress.remainingDistanceMeters
 
-        let nextIndex = min(currentStepIndex + 1, route.instructions.count - 1)
-        let upcomingStep = route.instructions[nextIndex]
-        let distToNext = sample.distance(to: upcomingStep.anchorPoint)
-
-        distanceToNextTurnMeters = distToNext
-
-        var remDist = distToNext
-        if nextIndex < route.instructions.count {
-            for idx in nextIndex..<route.instructions.count {
-                remDist += route.instructions[idx].distanceMeters
-            }
-        }
-        remainingDistanceMeters = remDist
-
-        let progressRatio = route.totalDistanceMeters > 0
-            ? min(1.0, max(0.0, remDist / route.totalDistanceMeters))
+        let upcomingStep = route.instructions[min(max(0, currentStepIndex), route.instructions.count - 1)]
+        let distToNext = progress.distanceToNextTurnMeters
+        let polylineLen = cachedPolylineCumulativeDistances.last ?? 0
+        let baseDistance = polylineLen > 0 ? polylineLen : route.totalDistanceMeters
+        let progressRatio = baseDistance > 0
+            ? min(1.0, max(0.0, progress.remainingDistanceMeters / baseDistance))
             : 0
         remainingDurationSeconds = route.expectedDurationSeconds * progressRatio
 
         // Detect off-route deviation against the full planned polyline with adaptive GPS accuracy tolerance.
-        let isNearDestination = (nextIndex == route.instructions.count - 1 && distToNext < 35)
+        let isNearDestination = (currentStepIndex == route.instructions.count - 1 && distToNext < 35)
         let accuracy = sample.horizontalAccuracyMeters ?? 15
         let hasUsableAccuracy = accuracy <= Self.maxAccuracyForRerouteMeters
         if !isNearDestination && hasUsableAccuracy && !route.polyline.isEmpty {
-            let distFromPolyline = GeoPoint.minimumDistance(from: sample, toPolyline: route.polyline)
+            let distFromPolyline = progress.distanceFromPolylineMeters
             distanceFromRouteMeters = distFromPolyline
             let offRouteThreshold = max(45.0, min(90.0, accuracy * 1.5 + 30.0))
 
@@ -530,7 +545,7 @@ final class AppState: ObservableObject {
 
         updateLockScreenState(force: false)
 
-        if nextIndex == route.instructions.count - 1 && distToNext < 25 {
+        if progress.hasArrived {
             stopNavigation(arrived: true)
         }
     }
@@ -593,8 +608,12 @@ final class AppState: ObservableObject {
                 updatedRoute.notes = route.notes
                 updatedRoute.isFavorite = route.isFavorite
                 updatedRoute.createdAt = route.createdAt
+                updatedRoute = updatedRoute.withNormalizedNavigationAnchors()
+                let cumulative = GeoPoint.cumulativeDistances(of: updatedRoute.polyline)
 
                 self.activeRoute = updatedRoute
+                self.cachedPolylineCumulativeDistances = cumulative
+                self.lastMatchedSegmentIndex = 0
                 self.currentStepIndex = 0
                 self.nextWaypointIndex = updatedRoute.waypoints.count > 1 ? 1 : 0
                 self.offRouteSampleCount = 0
@@ -602,9 +621,18 @@ final class AppState: ObservableObject {
                 self.isOffRoute = false
                 self.isRecalculatingRoute = false
                 self.distanceFromRouteMeters = 0
-                self.remainingDistanceMeters = updatedRoute.totalDistanceMeters
-                self.remainingDurationSeconds = updatedRoute.expectedDurationSeconds
-                self.distanceToNextTurnMeters = updatedRoute.instructions.first?.distanceMeters ?? 0
+
+                let polylineLen = cumulative.last ?? 0
+                let baseDistance = polylineLen > 0 ? polylineLen : updatedRoute.totalDistanceMeters
+                if let firstStep = updatedRoute.instructions.first {
+                    self.remainingDistanceMeters = baseDistance
+                    self.remainingDurationSeconds = updatedRoute.expectedDurationSeconds
+                    self.distanceToNextTurnMeters = firstStep.distanceAlongRouteMeters ?? firstStep.distanceMeters
+                } else {
+                    self.remainingDistanceMeters = baseDistance
+                    self.remainingDurationSeconds = updatedRoute.expectedDurationSeconds
+                    self.distanceToNextTurnMeters = 0
+                }
 
                 self.voiceService.reset()
                 if let first = self.currentInstruction {

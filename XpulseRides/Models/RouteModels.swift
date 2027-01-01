@@ -292,31 +292,39 @@ enum ManeuverType: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// A single turn-by-turn navigation instruction.
+/// A single turn-by-turn navigation instruction anchored to the maneuver coordinate along the route.
 struct TurnInstruction: Codable, Identifiable, Hashable, Sendable {
     var id: UUID
     var instruction: String
     var distanceMeters: Double
     var maneuver: ManeuverType
     var anchorPoint: GeoPoint
+    /// Cumulative distance in meters along the route polyline from origin to `anchorPoint`.
+    var distanceAlongRouteMeters: Double?
 
     init(
         id: UUID = UUID(),
         instruction: String,
         distanceMeters: Double,
         maneuver: ManeuverType,
-        anchorPoint: GeoPoint
+        anchorPoint: GeoPoint,
+        distanceAlongRouteMeters: Double? = nil
     ) {
         self.id = id
         self.instruction = instruction
         self.distanceMeters = distanceMeters
         self.maneuver = maneuver
         self.anchorPoint = anchorPoint
+        self.distanceAlongRouteMeters = distanceAlongRouteMeters
     }
 }
 
 /// Saved route with ordered stops, polyline geometry, and turn-by-turn steps.
 struct PlannedRoute: Codable, Identifiable, Hashable, Sendable {
+    /// Version 2 anchors every instruction at the maneuver coordinate (`step.polyline.last`)
+    /// with cumulative `distanceAlongRouteMeters` computed along `polyline`.
+    static let currentAnchorVersion = 2
+
     var id: UUID
     var name: String
     var notes: String
@@ -329,6 +337,7 @@ struct PlannedRoute: Codable, Identifiable, Hashable, Sendable {
     var createdAt: Date
     var updatedAt: Date
     var needsSync: Bool
+    var instructionsAnchorVersion: Int?
 
     init(
         id: UUID = UUID(),
@@ -342,7 +351,8 @@ struct PlannedRoute: Codable, Identifiable, Hashable, Sendable {
         isFavorite: Bool = false,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
-        needsSync: Bool = true
+        needsSync: Bool = true,
+        instructionsAnchorVersion: Int? = PlannedRoute.currentAnchorVersion
     ) {
         self.id = id
         self.name = name
@@ -356,6 +366,7 @@ struct PlannedRoute: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.needsSync = needsSync
+        self.instructionsAnchorVersion = instructionsAnchorVersion
     }
 
     var originName: String {
@@ -374,6 +385,210 @@ struct PlannedRoute: Codable, Identifiable, Hashable, Sendable {
     func estimatedFuelLiters(kmPerLiter: Double) -> Double {
         guard kmPerLiter > 0 else { return 0 }
         return (totalDistanceMeters / 1000.0) / kmPerLiter
+    }
+
+    /// Returns a copy whose instruction anchors and cumulative route distances match v2 semantics
+    /// (maneuver anchored at the end of its approach segment). Automatically upgrades legacy saved routes.
+    func withNormalizedNavigationAnchors() -> PlannedRoute {
+        guard !instructions.isEmpty else { return self }
+
+        let allHaveRouteDistances = instructions.allSatisfy { $0.distanceAlongRouteMeters != nil }
+        if instructionsAnchorVersion == Self.currentAnchorVersion && allHaveRouteDistances {
+            return self
+        }
+
+        var normalized = self
+        var steps = instructions
+
+        // If a v2 route is only missing cached cumulative distances, project its anchors monotonically.
+        if instructionsAnchorVersion == Self.currentAnchorVersion && polyline.count > 1 {
+            let cumulative = GeoPoint.cumulativeDistances(of: polyline)
+            var searchStartSeg = 0
+            for idx in steps.indices {
+                if let proj = GeoPoint.project(
+                    point: steps[idx].anchorPoint,
+                    ontoPolyline: polyline,
+                    cumulativeDistances: cumulative,
+                    startSegmentIndex: searchStartSeg
+                ) {
+                    steps[idx].distanceAlongRouteMeters = proj.distanceAlongRouteMeters
+                    searchStartSeg = proj.segmentIndex
+                }
+            }
+            normalized.instructions = steps
+            return normalized
+        }
+
+        // Legacy routes saved before v2 stored `step.polyline.first` and appended a duplicate 0m arrival step.
+        if steps.count >= 2,
+           steps[steps.count - 1].maneuver == .arrive,
+           steps[steps.count - 2].maneuver == .arrive,
+           steps[steps.count - 1].distanceMeters <= 1 {
+            let namedArrival = steps.removeLast()
+            steps[steps.count - 1].instruction = namedArrival.instruction
+        }
+
+        let cumulative = GeoPoint.cumulativeDistances(of: polyline)
+        let polylineLength = cumulative.last ?? 0
+        let totalStepDist = steps.reduce(0.0) { $0 + max(0, $1.distanceMeters) }
+        let scale = (polylineLength > 0 && totalStepDist > 0) ? (polylineLength / totalStepDist) : 1.0
+
+        var runningDist = 0.0
+        for idx in steps.indices {
+            runningDist += max(0, steps[idx].distanceMeters) * scale
+            let isLast = (idx == steps.count - 1)
+            if polyline.count > 1 {
+                let targetDist = isLast ? polylineLength : min(polylineLength, runningDist)
+                steps[idx].distanceAlongRouteMeters = targetDist
+                if let anchored = GeoPoint.point(alongPolyline: polyline, atDistance: targetDist) {
+                    steps[idx].anchorPoint = anchored
+                }
+            } else {
+                steps[idx].distanceAlongRouteMeters = runningDist
+            }
+        }
+
+        normalized.instructions = steps
+        normalized.instructionsAnchorVersion = Self.currentAnchorVersion
+        return normalized
+    }
+}
+
+/// Snapshot produced by `NavigationProgressTracker` for each incoming GPS sample.
+struct NavigationProgressSnapshot: Equatable, Sendable {
+    let stepIndex: Int
+    let matchedSegmentIndex: Int
+    let distanceToNextTurnMeters: Double
+    let remainingDistanceMeters: Double
+    let distanceFromPolylineMeters: Double
+    let hasArrived: Bool
+}
+
+/// Pure, monotonic turn-by-turn progress matcher anchored to route polyline geometry.
+enum NavigationProgressTracker {
+    static let passBeyondManeuverMeters: Double = 10.0
+    static let onRouteMatchRadiusMeters: Double = 45.0
+    static let tightVertexAdvanceRadiusMeters: Double = 12.0
+    static let arrivalRadiusMeters: Double = 25.0
+    static let localSearchForwardSegments: Int = 40
+    static let localFallbackThresholdMeters: Double = 60.0
+
+    static func evaluate(
+        sample: GeoPoint,
+        route: PlannedRoute,
+        cumulativePolylineDistances cachedCumulative: [Double]? = nil,
+        currentStepIndex: Int,
+        lastMatchedSegmentIndex: Int
+    ) -> NavigationProgressSnapshot {
+        let steps = route.instructions
+        guard !steps.isEmpty else {
+            return NavigationProgressSnapshot(
+                stepIndex: 0,
+                matchedSegmentIndex: 0,
+                distanceToNextTurnMeters: 0,
+                remainingDistanceMeters: 0,
+                distanceFromPolylineMeters: .infinity,
+                hasArrived: false
+            )
+        }
+
+        let clampedCurrent = min(max(0, currentStepIndex), steps.count - 1)
+        let polyline = route.polyline
+        let cumulative = cachedCumulative ?? GeoPoint.cumulativeDistances(of: polyline)
+        let polylineLength = cumulative.last ?? 0
+
+        // Match the rider forward from the last matched segment so self-overlapping return legs
+        // stay locked onto the current leg (falling back globally if the rider moves > 60 m away).
+        let projection: GeoPoint.PolylineProjection?
+        if polyline.count > 1 {
+            let localStart = min(max(0, lastMatchedSegmentIndex), polyline.count - 2)
+            let localEnd = min(polyline.count - 2, localStart + localSearchForwardSegments)
+            let localProj = GeoPoint.project(
+                point: sample,
+                ontoPolyline: polyline,
+                cumulativeDistances: cumulative,
+                startSegmentIndex: localStart,
+                endSegmentIndex: localEnd
+            )
+            if let localProj, localProj.distanceFromPolylineMeters <= localFallbackThresholdMeters {
+                projection = localProj
+            } else {
+                projection = GeoPoint.project(
+                    point: sample,
+                    ontoPolyline: polyline,
+                    cumulativeDistances: cumulative
+                )
+            }
+        } else {
+            projection = nil
+        }
+
+        let matchedSeg = projection?.segmentIndex ?? 0
+        let riderAlong = projection?.distanceAlongRouteMeters ?? 0
+        let distFromPolyline = projection?.distanceFromPolylineMeters ?? sample.distance(to: steps[clampedCurrent].anchorPoint)
+        let isOnRoute = distFromPolyline <= onRouteMatchRadiusMeters
+
+        var stepIdx = clampedCurrent
+        if let proj = projection {
+            // Only advance when the rider is actually on the route and has passed the maneuver anchor
+            // (never auto-skip step 0 while parked short of the first turn).
+            while stepIdx < steps.count - 1 {
+                let step = steps[stepIdx]
+                let stepAlong = step.distanceAlongRouteMeters ?? polylineLength
+                let passedAlong = isOnRoute && (riderAlong >= stepAlong + passBeyondManeuverMeters)
+                let cutCorner = isOnRoute
+                    && sample.distance(to: step.anchorPoint) < tightVertexAdvanceRadiusMeters
+                    && riderAlong >= max(0, stepAlong - 2.0)
+
+                if passedAlong || cutCorner {
+                    stepIdx += 1
+                } else {
+                    break
+                }
+            }
+
+            let activeStep = steps[stepIdx]
+            let activeAlong = activeStep.distanceAlongRouteMeters ?? polylineLength
+            let beforeStartBonus = (proj.segmentIndex == 0 && proj.segmentFraction == 0 && distFromPolyline > 20)
+                ? distFromPolyline
+                : 0
+            let distToTurn = max(0, activeAlong - riderAlong) + beforeStartBonus
+            let remaining = max(0, polylineLength - riderAlong) + beforeStartBonus
+            let arrived = (stepIdx == steps.count - 1)
+                && (remaining < arrivalRadiusMeters || sample.distance(to: activeStep.anchorPoint) < arrivalRadiusMeters)
+
+            return NavigationProgressSnapshot(
+                stepIndex: stepIdx,
+                matchedSegmentIndex: matchedSeg,
+                distanceToNextTurnMeters: distToTurn,
+                remainingDistanceMeters: remaining,
+                distanceFromPolylineMeters: distFromPolyline,
+                hasArrived: arrived
+            )
+        }
+
+        // Fallback when route polyline geometry is unavailable (e.g. legacy synthetic routes).
+        while stepIdx < steps.count - 1,
+              sample.distance(to: steps[stepIdx].anchorPoint) < tightVertexAdvanceRadiusMeters {
+            stepIdx += 1
+        }
+        let activeStep = steps[stepIdx]
+        let distToTurn = sample.distance(to: activeStep.anchorPoint)
+        var remaining = distToTurn
+        if stepIdx + 1 < steps.count {
+            for idx in (stepIdx + 1)..<steps.count {
+                remaining += max(0, steps[idx].distanceMeters)
+            }
+        }
+        let arrived = (stepIdx == steps.count - 1) && (distToTurn < arrivalRadiusMeters)
+        return NavigationProgressSnapshot(
+            stepIndex: stepIdx,
+            matchedSegmentIndex: 0,
+            distanceToNextTurnMeters: distToTurn,
+            remainingDistanceMeters: remaining,
+            distanceFromPolylineMeters: distFromPolyline,
+            hasArrived: arrived
+        )
     }
 }
 

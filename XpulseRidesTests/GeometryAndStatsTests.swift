@@ -84,4 +84,27 @@ final class GeometryAndStatsTests: XCTestCase {
         XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: east), 90, accuracy: 2.0)
         XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: west), -90, accuracy: 2.0)
     }
+
+    func testPolylineProjectionAndInterpolation() {
+        let p0 = GeoPoint(latitude: 5.3350, longitude: -72.4000)
+        let p1 = GeoPoint(latitude: 5.3350, longitude: -72.3990) // ~111 m east
+        let p2 = GeoPoint(latitude: 5.3340, longitude: -72.3990) // ~111 m south
+        let polyline = [p0, p1, p2]
+        let cumulative = GeoPoint.cumulativeDistances(of: polyline)
+        XCTAssertEqual(cumulative.count, 3)
+        XCTAssertEqual(cumulative[0], 0, accuracy: 0.01)
+        XCTAssertGreaterThan(cumulative[1], 100)
+        XCTAssertGreaterThan(cumulative[2], 210)
+
+        let midFirstLeg = GeoPoint(latitude: 5.33505, longitude: -72.3995)
+        let proj = GeoPoint.project(point: midFirstLeg, ontoPolyline: polyline, cumulativeDistances: cumulative)
+        XCTAssertNotNil(proj)
+        XCTAssertEqual(proj?.segmentIndex, 0)
+        XCTAssertEqual(proj?.distanceAlongRouteMeters ?? 0, cumulative[1] * 0.5, accuracy: 2.0)
+        XCTAssertEqual(proj?.distanceFromPolylineMeters ?? 0, 5.6, accuracy: 1.5)
+
+        let interpolated = GeoPoint.point(alongPolyline: polyline, atDistance: cumulative[1])
+        XCTAssertEqual(interpolated?.latitude ?? 0, p1.latitude, accuracy: 0.00001)
+        XCTAssertEqual(interpolated?.longitude ?? 0, p1.longitude, accuracy: 0.00001)
+    }
 }

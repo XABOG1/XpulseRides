@@ -233,6 +233,7 @@ final class RoutingService {
         var combinedInstructions: [TurnInstruction] = []
         var totalDistance: Double = 0
         var totalDuration: TimeInterval = 0
+        var cumulativePolylineDistance: Double = 0
 
         for index in 0..<(waypoints.count - 1) {
             let source = waypoints[index]
@@ -256,58 +257,77 @@ final class RoutingService {
             totalDistance += leg.distance
             totalDuration += leg.expectedTravelTime
 
-            let legCoords = leg.polyline.coordinates
-            for (coordIndex, coord) in legCoords.enumerated() {
+            let legCoords = leg.polyline.coordinates.map { GeoPoint(coordinate: $0) }
+            let legPolylineDistance = GeoPoint.totalDistance(of: legCoords)
+            for (coordIndex, point) in legCoords.enumerated() {
                 if !combinedPolyline.isEmpty && coordIndex == 0 { continue }
-                combinedPolyline.append(GeoPoint(coordinate: coord))
+                combinedPolyline.append(point)
             }
 
-            var previousStepTail: GeoPoint?
-            for step in leg.steps {
+            // Pre-extract all step coordinate arrays so each turn angle can inspect both
+            // the incoming segment (end of step[i]) and outgoing segment (start of step[i+1]).
+            let allStepCoords = leg.steps.map { step in
+                step.polyline.coordinates.map { GeoPoint(coordinate: $0) }
+            }
+            var legWalkedDistance: Double = 0
+            let stepStartCount = combinedInstructions.count
+
+            for (stepIndex, step) in leg.steps.enumerated() {
                 let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-                let stepCoords = step.polyline.coordinates.map { GeoPoint(coordinate: $0) }
-                let anchor = stepCoords.first ?? source.point
+                let stepCoords = allStepCoords[stepIndex]
+                let stepPolylineLength = GeoPoint.totalDistance(of: stepCoords)
+                legWalkedDistance += stepPolylineLength > 0 ? stepPolylineLength : max(0, step.distance)
 
-                if !text.isEmpty {
-                    let turnAngle: Double?
-                    if let prevPoint = previousStepTail,
-                       let nextPoint = stepCoords.first(where: { $0.distance(to: anchor) >= 6 }) ?? stepCoords.last,
-                       prevPoint.distance(to: anchor) >= 6,
-                       anchor.distance(to: nextPoint) >= 6 {
-                        turnAngle = GeoPoint.signedTurnAngle(from: prevPoint, through: anchor, to: nextPoint)
-                    } else {
-                        turnAngle = nil
-                    }
+                guard !text.isEmpty else { continue }
 
-                    let maneuver = ManeuverType.infer(from: text, turnAngleDegrees: turnAngle)
+                // In Apple MapKit, `step.polyline` leads up to the maneuver and `step.instructions`
+                // occurs at the END of `step.polyline` (`stepCoords.last`), not its start.
+                let anchor = stepCoords.last ?? destination.point
+                let distanceAlongRoute = min(
+                    cumulativePolylineDistance + legPolylineDistance,
+                    cumulativePolylineDistance + legWalkedDistance
+                )
+
+                let incomingPoint = Self.incomingPoint(before: anchor, in: stepCoords)
+                let outgoingPoint = Self.outgoingPoint(after: anchor, startingAt: stepIndex + 1, in: allStepCoords)
+                let turnAngle: Double?
+                if let incomingPoint, let outgoingPoint {
+                    turnAngle = GeoPoint.signedTurnAngle(from: incomingPoint, through: anchor, to: outgoingPoint)
+                } else {
+                    turnAngle = nil
+                }
+
+                let maneuver = ManeuverType.infer(from: text, turnAngleDegrees: turnAngle)
+                combinedInstructions.append(
+                    TurnInstruction(
+                        instruction: text,
+                        distanceMeters: step.distance,
+                        maneuver: maneuver,
+                        anchorPoint: anchor,
+                        distanceAlongRouteMeters: distanceAlongRoute
+                    )
+                )
+            }
+
+            cumulativePolylineDistance += legPolylineDistance
+
+            let isIntermediateStop = index < waypoints.count - 2
+            let legAddedInstructions = combinedInstructions.count > stepStartCount
+            if isIntermediateStop {
+                if legAddedInstructions, combinedInstructions.last?.maneuver == .arrive {
+                    combinedInstructions[combinedInstructions.count - 1].instruction = "Parada intermedia: \(destination.name)"
+                    combinedInstructions[combinedInstructions.count - 1].distanceAlongRouteMeters = cumulativePolylineDistance
+                } else {
                     combinedInstructions.append(
                         TurnInstruction(
-                            instruction: text,
-                            distanceMeters: step.distance,
-                            maneuver: maneuver,
-                            anchorPoint: anchor
+                            instruction: "Parada intermedia: \(destination.name)",
+                            distanceMeters: 0,
+                            maneuver: .arrive,
+                            anchorPoint: destination.point,
+                            distanceAlongRouteMeters: cumulativePolylineDistance
                         )
                     )
                 }
-
-                if let endPoint = stepCoords.last {
-                    if let beforeEnd = stepCoords.reversed().first(where: { $0.distance(to: endPoint) >= 6 }) {
-                        previousStepTail = beforeEnd
-                    } else if stepCoords.count >= 2 {
-                        previousStepTail = stepCoords[stepCoords.count - 2]
-                    }
-                }
-            }
-
-            if index < waypoints.count - 2 {
-                combinedInstructions.append(
-                    TurnInstruction(
-                        instruction: "Parada intermedia: \(destination.name)",
-                        distanceMeters: 0,
-                        maneuver: .arrive,
-                        anchorPoint: destination.point
-                    )
-                )
             }
         }
 
@@ -315,15 +335,23 @@ final class RoutingService {
             throw RoutingError.noRouteFound
         }
 
+        let finalPolylineDistance = GeoPoint.totalDistance(of: combinedPolyline)
         if let lastStop = waypoints.last {
-            combinedInstructions.append(
-                TurnInstruction(
-                    instruction: "Llegaste a \(lastStop.name)",
-                    distanceMeters: 0,
-                    maneuver: .arrive,
-                    anchorPoint: lastStop.point
+            if let lastIndex = combinedInstructions.indices.last,
+               combinedInstructions[lastIndex].maneuver == .arrive {
+                combinedInstructions[lastIndex].instruction = "Llegaste a \(lastStop.name)"
+                combinedInstructions[lastIndex].distanceAlongRouteMeters = finalPolylineDistance
+            } else {
+                combinedInstructions.append(
+                    TurnInstruction(
+                        instruction: "Llegaste a \(lastStop.name)",
+                        distanceMeters: 0,
+                        maneuver: .arrive,
+                        anchorPoint: lastStop.point,
+                        distanceAlongRouteMeters: finalPolylineDistance
+                    )
                 )
-            )
+            }
         }
 
         let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -336,19 +364,33 @@ final class RoutingService {
             polyline: combinedPolyline,
             instructions: combinedInstructions,
             totalDistanceMeters: totalDistance,
-            expectedDurationSeconds: totalDuration
+            expectedDurationSeconds: totalDuration,
+            instructionsAnchorVersion: PlannedRoute.currentAnchorVersion
         )
+    }
+
+    /// Finds a point at least 6 m before `anchor` inside the current step's polyline.
+    private static func incomingPoint(before anchor: GeoPoint, in stepCoords: [GeoPoint]) -> GeoPoint? {
+        guard stepCoords.count >= 2 else { return nil }
+        if let candidate = stepCoords.reversed().first(where: { $0.distance(to: anchor) >= 6 }) {
+            return candidate
+        }
+        return stepCoords[stepCoords.count - 2]
+    }
+
+    /// Finds the first point at least 6 m after `anchor` looking forward into subsequent steps.
+    private static func outgoingPoint(after anchor: GeoPoint, startingAt startStepIndex: Int, in allStepCoords: [[GeoPoint]]) -> GeoPoint? {
+        guard startStepIndex < allStepCoords.count else { return nil }
+        for idx in startStepIndex..<allStepCoords.count {
+            if let candidate = allStepCoords[idx].first(where: { $0.distance(to: anchor) >= 6 }) {
+                return candidate
+            }
+        }
+        return allStepCoords[startStepIndex].last
     }
 }
 
 private extension MKPolyline {
-    var firstCoordinate: CLLocationCoordinate2D? {
-        guard pointCount > 0 else { return nil }
-        var coord = CLLocationCoordinate2D()
-        getCoordinates(&coord, range: NSRange(location: 0, length: 1))
-        return coord
-    }
-
     var coordinates: [CLLocationCoordinate2D] {
         guard pointCount > 0 else { return [] }
         var coords = Array(repeating: CLLocationCoordinate2D(), count: pointCount)
