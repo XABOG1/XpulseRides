@@ -8,9 +8,22 @@ struct MainTabView: View {
         let appearance = UITabBarAppearance()
         appearance.configureWithDefaultBackground()
         appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterialDark)
-        appearance.backgroundColor = UIColor(AppTheme.background.opacity(0.82))
+        appearance.backgroundColor = UIColor(AppTheme.background.opacity(0.88))
+        appearance.stackedLayoutAppearance.selected.iconColor = UIColor(AppTheme.accent)
+        appearance.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor(AppTheme.accent)]
+        appearance.stackedLayoutAppearance.normal.iconColor = UIColor(AppTheme.textTertiary)
+        appearance.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor(AppTheme.textTertiary)]
         UITabBar.appearance().standardAppearance = appearance
         UITabBar.appearance().scrollEdgeAppearance = appearance
+
+        let navAppearance = UINavigationBarAppearance()
+        navAppearance.configureWithDefaultBackground()
+        navAppearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterialDark)
+        navAppearance.backgroundColor = UIColor(AppTheme.background.opacity(0.90))
+        navAppearance.titleTextAttributes = [.foregroundColor: UIColor(AppTheme.textPrimary)]
+        navAppearance.largeTitleTextAttributes = [.foregroundColor: UIColor(AppTheme.textPrimary)]
+        UINavigationBar.appearance().standardAppearance = navAppearance
+        UINavigationBar.appearance().scrollEdgeAppearance = navAppearance
     }
 
     var body: some View {

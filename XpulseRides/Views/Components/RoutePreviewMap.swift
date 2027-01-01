@@ -6,7 +6,7 @@ import UIKit
 struct RoutePreviewMap: View {
     let coordinates: [GeoPoint]
     var waypoints: [Waypoint] = []
-    var strokeColor: Color = AppTheme.accent
+    var strokeColor: Color = AppTheme.routeStroke
     var mapStyle: OSMMapStyle = .standard
     var height: CGFloat = 150
 

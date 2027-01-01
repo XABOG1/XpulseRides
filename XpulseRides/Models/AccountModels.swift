@@ -59,6 +59,11 @@ struct RiderSettings: Codable, Equatable, Sendable {
     var requireDashboardToStartRoute: Bool
     var autoRecordFreeRideWhenConnected: Bool
     var voiceGuidanceEnabled: Bool
+    var autoRerouteEnabled: Bool
+    var showStraightWhenFar: Bool
+    var showLockScreenNavigation: Bool
+    var forwardWhatsAppNotifications: Bool
+    var forwardWhatsAppBusinessNotifications: Bool
     var fuelEfficiencyKmPerLiter: Double
     var fuelPricePerLiter: Double?
     var currencySymbol: String
@@ -69,6 +74,11 @@ struct RiderSettings: Codable, Equatable, Sendable {
         requireDashboardToStartRoute: true,
         autoRecordFreeRideWhenConnected: true,
         voiceGuidanceEnabled: true,
+        autoRerouteEnabled: true,
+        showStraightWhenFar: true,
+        showLockScreenNavigation: true,
+        forwardWhatsAppNotifications: true,
+        forwardWhatsAppBusinessNotifications: true,
         fuelEfficiencyKmPerLiter: 35.0,
         fuelPricePerLiter: nil,
         currencySymbol: "$",
@@ -80,6 +90,11 @@ struct RiderSettings: Codable, Equatable, Sendable {
         requireDashboardToStartRoute: Bool,
         autoRecordFreeRideWhenConnected: Bool,
         voiceGuidanceEnabled: Bool,
+        autoRerouteEnabled: Bool = true,
+        showStraightWhenFar: Bool = true,
+        showLockScreenNavigation: Bool = true,
+        forwardWhatsAppNotifications: Bool = true,
+        forwardWhatsAppBusinessNotifications: Bool = true,
         fuelEfficiencyKmPerLiter: Double,
         fuelPricePerLiter: Double?,
         currencySymbol: String,
@@ -89,6 +104,11 @@ struct RiderSettings: Codable, Equatable, Sendable {
         self.requireDashboardToStartRoute = requireDashboardToStartRoute
         self.autoRecordFreeRideWhenConnected = autoRecordFreeRideWhenConnected
         self.voiceGuidanceEnabled = voiceGuidanceEnabled
+        self.autoRerouteEnabled = autoRerouteEnabled
+        self.showStraightWhenFar = showStraightWhenFar
+        self.showLockScreenNavigation = showLockScreenNavigation
+        self.forwardWhatsAppNotifications = forwardWhatsAppNotifications
+        self.forwardWhatsAppBusinessNotifications = forwardWhatsAppBusinessNotifications
         self.fuelEfficiencyKmPerLiter = fuelEfficiencyKmPerLiter
         self.fuelPricePerLiter = fuelPricePerLiter
         self.currencySymbol = currencySymbol
@@ -101,6 +121,11 @@ struct RiderSettings: Codable, Equatable, Sendable {
         requireDashboardToStartRoute = try container.decodeIfPresent(Bool.self, forKey: .requireDashboardToStartRoute) ?? true
         autoRecordFreeRideWhenConnected = try container.decodeIfPresent(Bool.self, forKey: .autoRecordFreeRideWhenConnected) ?? true
         voiceGuidanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceGuidanceEnabled) ?? true
+        autoRerouteEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoRerouteEnabled) ?? true
+        showStraightWhenFar = try container.decodeIfPresent(Bool.self, forKey: .showStraightWhenFar) ?? true
+        showLockScreenNavigation = try container.decodeIfPresent(Bool.self, forKey: .showLockScreenNavigation) ?? true
+        forwardWhatsAppNotifications = try container.decodeIfPresent(Bool.self, forKey: .forwardWhatsAppNotifications) ?? true
+        forwardWhatsAppBusinessNotifications = try container.decodeIfPresent(Bool.self, forKey: .forwardWhatsAppBusinessNotifications) ?? true
         fuelEfficiencyKmPerLiter = try container.decodeIfPresent(Double.self, forKey: .fuelEfficiencyKmPerLiter) ?? 35.0
         fuelPricePerLiter = try container.decodeIfPresent(Double.self, forKey: .fuelPricePerLiter)
         currencySymbol = try container.decodeIfPresent(String.self, forKey: .currencySymbol) ?? "$"

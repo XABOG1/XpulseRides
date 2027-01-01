@@ -13,6 +13,9 @@ struct XpulseRidesApp: App {
                 .onAppear {
                     appState.onAppear()
                 }
+                .onOpenURL { url in
+                    appState.handleIncomingURL(url)
+                }
         }
     }
 }

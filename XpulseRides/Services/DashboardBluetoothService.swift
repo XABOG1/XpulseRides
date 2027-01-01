@@ -1,20 +1,65 @@
 import Combine
 import CoreBluetooth
 import Foundation
+import UIKit
 
-/// CoreBluetooth central manager tailored for pairing with a Hero Xpulse 200 console or custom BLE HUDs,
-/// with full GATT auto-discovery, already-paired device lookup, MTU-safe writes, RX logging,
-/// saved auto-reconnect, and an integrated Simulator mode.
+/// Known Hero RideGuide Telit Terminal I/O (TIO) GATT layouts.
+struct HeroTIOProfile: Equatable {
+    let displayName: String
+    let serviceUUID: CBUUID
+    let dataRxUUID: CBUUID      // phone writes frames here (Data RX)
+    let dataTxUUID: CBUUID      // cluster notifies here (Data TX)
+    let creditsRxUUID: CBUUID   // phone writes uint8 credits here (Credits RX)
+    let creditsTxUUID: CBUUID   // cluster indicates uint8 credits here (Credits TX)
+
+    /// Standard Telit Terminal I/O (`0xFEFB`) used by Xpulse 200 / 200 4V LCD clusters (e.g. `HERO_ E327`).
+    static let telitFEFB = HeroTIOProfile(
+        displayName: "Hero RideGuide (Telit FEFB)",
+        serviceUUID: CBUUID(string: "0000FEFB-0000-1000-8000-00805F9B34FB"),
+        dataRxUUID: CBUUID(string: "00000001-0000-1000-8000-008025000000"),
+        dataTxUUID: CBUUID(string: "00000002-0000-1000-8000-008025000000"),
+        creditsRxUUID: CBUUID(string: "00000003-0000-1000-8000-008025000000"),
+        creditsTxUUID: CBUUID(string: "00000004-0000-1000-8000-008025000000")
+    )
+
+    /// Alternate Hero RideGuide TIO layout used by newer TFT/LCD consoles (Xpulse 210, Xtreme 125R).
+    static let heroE837 = HeroTIOProfile(
+        displayName: "Hero RideGuide (E837D9A2)",
+        serviceUUID: CBUUID(string: "E837D9A2-9C49-4493-9547-8E6918A59CA8"),
+        dataRxUUID: CBUUID(string: "64AECB40-849A-44F1-934F-ADDC4B316423"),
+        dataTxUUID: CBUUID(string: "B792A4BB-DB87-436A-9066-DB63C5FB3F00"),
+        creditsRxUUID: CBUUID(string: "F535DD6E-7975-4ABD-9719-491E38A81179"),
+        creditsTxUUID: CBUUID(string: "36E8614B-2DED-45C1-9AD3-C9F59A01F21E")
+    )
+
+    static let all: [HeroTIOProfile] = [.telitFEFB, .heroE837]
+}
+
+/// CoreBluetooth central manager for Hero Xpulse 200 / 210 (RideGuide Telit TIO `FEFB` & `E837D9A2`)
+/// and custom generic XR v1 BLE receivers, with automatic TIO handshake, credit-based flow control,
+/// 800 ms navigation repeat loop, phone status keepalive, MTU-safe chunking, and Simulator mode.
 @MainActor
 final class DashboardBluetoothService: NSObject, ObservableObject {
+    /// Standard Apple Notification Center Service UUID exposed by BLE peripherals supporting iOS notifications.
+    static let ancsServiceUUID = "7905F431-B5CE-4E99-A40F-4B1E122D00D2"
+
     @Published private(set) var connectionState: DashboardConnectionState = .idle
     @Published private(set) var discoveredDevices: [DiscoveredDashboard] = []
     @Published private(set) var discoveredCharacteristics: [DiscoveredGATTCharacteristic] = []
     @Published private(set) var lastPayload: DashboardTurnPayload = .idle
+    @Published private(set) var lastNotificationAlert: DashboardNotificationAlert?
     @Published private(set) var lastEncodedFrameHex: String = ""
+    @Published private(set) var lastEncodedFrameASCII: String = ""
+    @Published private(set) var lastNotificationFrameHex: String = ""
     @Published private(set) var lastReceivedFrameHex: String = ""
+    @Published private(set) var lastConsoleEvent: String = ""
     @Published private(set) var activeTxCharacteristicUUID: String?
     @Published private(set) var activeNotifyCharacteristicUUID: String?
+    @Published private(set) var activeCreditsRxCharacteristicUUID: String?
+    @Published private(set) var activeCreditsTxCharacteristicUUID: String?
+    @Published private(set) var activeHeroProfileName: String?
+    @Published private(set) var heroHandshakeState: HeroTIOHandshakeState = .inactive
+    @Published private(set) var dashboardSupportsANCS: Bool = false
     @Published private(set) var protocolConfig: BLEProtocolConfig
 
     /// Callback signature: (isConnected, isSimulated)
@@ -22,26 +67,40 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
     /// Fired when the rider pairs with a real peripheral or assigns GATT UUIDs so AppState persists settings.
     var onProtocolConfigUpdated: ((BLEProtocolConfig) -> Void)?
 
-    private var encoder: any DashboardFrameEncoder
     private var centralManager: CBCentralManager?
     private var peripheralsById: [UUID: CBPeripheral] = [:]
     private var characteristicsByKey: [String: CBCharacteristic] = [:]
     private var connectedPeripheral: CBPeripheral?
     private var txCharacteristic: CBCharacteristic?
     private var notifyCharacteristic: CBCharacteristic?
+    private var creditsRxCharacteristic: CBCharacteristic?
+    private var creditsTxCharacteristic: CBCharacteristic?
+    private var activeHeroProfile: HeroTIOProfile?
     private var isSimulating = false
     private var pendingScan = false
     private var pendingReconnectId: UUID?
     private var pendingCharacteristicDiscoveries = 0
     private var scanTimeoutTask: Task<Void, Never>?
+    private var handshakeFallbackTask: Task<Void, Never>?
+    private var initialStatusRetryTask: Task<Void, Never>?
+    private var repeatNavTask: Task<Void, Never>?
+    private var keepaliveTask: Task<Void, Never>?
+    private var clearFollowupTask: Task<Void, Never>?
+    private var creditRetryCount = 0
+    private var pendingCreditsToGrant = 0
+    private var isCreditWriteInFlight = false
+    private var lastFrameSentAt: Date = .distantPast
+    private var isUsingHeroTIO: Bool { activeHeroProfile != nil }
 
-    init(
-        protocolConfig: BLEProtocolConfig = .xpulse200Default,
-        encoder: any DashboardFrameEncoder = TemplateDashboardEncoder()
-    ) {
+    private static let initialCreditsGrant: UInt8 = 10
+    private static let navRepeatIntervalNs: UInt64 = 800_000_000      // 800 ms (official Hero RideGuide cadence)
+    private static let keepaliveIntervalNs: UInt64 = 3_000_000_000    // 3 s phone status when idle
+    private static let handshakeFallbackNs: UInt64 = 3_500_000_000    // 3.5 s fallback if cluster omits 0x35 ACK
+
+    init(protocolConfig: BLEProtocolConfig = .xpulse200Default) {
         self.protocolConfig = protocolConfig
-        self.encoder = encoder
         super.init()
+        UIDevice.current.isBatteryMonitoringEnabled = true
     }
 
     var needsTXCharacteristicSelection: Bool {
@@ -49,11 +108,118 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
         return txCharacteristic == nil
     }
 
+    var isHeroTIOConnected: Bool {
+        guard case .connected(_, let simulated) = connectionState, !simulated else { return false }
+        return activeHeroProfile != nil
+    }
+
+    private func makeHeroEncoder() -> HeroRideGuideEncoder {
+        HeroRideGuideEncoder(
+            frameMode: protocolConfig.heroFrameMode,
+            useNearTurnLowercase: protocolConfig.heroUseNearTurnLowercase,
+            riderName: protocolConfig.heroRiderName
+        )
+    }
+
+    private func currentEncoder() -> any DashboardFrameEncoder {
+        switch protocolConfig.protocolKind {
+        case .heroRideGuide:
+            return makeHeroEncoder()
+        case .genericXR:
+            return TemplateDashboardEncoder()
+        }
+    }
+
+    private func currentBatteryPercent() -> Int {
+        let level = UIDevice.current.batteryLevel
+        if level < 0 {
+            return 80 // Simulator / unknown battery — avoid showing false "Low Batt"
+        }
+        return Int((level * 100.0).rounded())
+    }
+
     func updateProtocolConfig(_ config: BLEProtocolConfig) {
         self.protocolConfig = config
         if let peripheral = connectedPeripheral, !isSimulating {
-            applyConfiguredCharacteristics(on: peripheral)
+            if config.protocolKind == .heroRideGuide {
+                if activeHeroProfile == nil {
+                    if !detectAndStartHeroTIOIfAvailable(on: peripheral) {
+                        applyConfiguredCharacteristics(on: peripheral)
+                    }
+                }
+            } else {
+                cancelTimers()
+                activeHeroProfile = nil
+                activeHeroProfileName = nil
+                heroHandshakeState = .inactive
+                applyConfiguredCharacteristics(on: peripheral)
+            }
         }
+        refreshPreviewEncoding(for: lastPayload)
+    }
+
+    func updateHeroFrameMode(_ mode: HeroNavigationFrameMode) {
+        var updated = protocolConfig
+        updated.heroFrameMode = mode
+        updated.protocolKind = .heroRideGuide
+        protocolConfig = updated
+        onProtocolConfigUpdated?(updated)
+        refreshPreviewEncoding(for: lastPayload)
+
+        if isHeroTIOConnected && heroHandshakeState.isReady && lastPayload.isNavigating {
+            sendEncodedFrame(makeHeroEncoder().navigationFrame(lastPayload))
+        }
+    }
+
+    func updateHeroNearTurnLowercase(_ enabled: Bool) {
+        var updated = protocolConfig
+        updated.heroUseNearTurnLowercase = enabled
+        protocolConfig = updated
+        onProtocolConfigUpdated?(updated)
+        refreshPreviewEncoding(for: lastPayload)
+    }
+
+    func retryHeroHandshake() {
+        guard let peripheral = connectedPeripheral, !isSimulating, activeHeroProfile != nil else { return }
+        creditRetryCount = 0
+        startHeroTIOHandshake(on: peripheral)
+    }
+
+    /// Sends a synthetic turn instruction immediately so the rider can verify the cluster display while parked.
+    func sendTestTurn(_ maneuver: ManeuverType) {
+        let payload = DashboardTurnPayload(
+            maneuver: maneuver,
+            distanceToTurnMeters: maneuver == .arrive || maneuver == .reroute ? 0 : 250,
+            remainingDistanceMeters: maneuver == .arrive ? 0 : 1_500,
+            etaSeconds: maneuver == .arrive ? 0 : 300,
+            roadName: maneuver == .arrive ? "Destino prueba" : "Calle 10 Prueba",
+            currentSpeedKmh: 0,
+            isNavigating: true,
+            roundaboutExit: (maneuver == .roundabout || maneuver == .roundaboutLeft || maneuver == .roundaboutRight) ? 2 : 0,
+            isGPSLost: false,
+            arrivalDate: Date().addingTimeInterval(300)
+        )
+        send(payload)
+    }
+
+    /// Immediately transmits the opcode `3` phone status frame (`\n3<batt><net><name>\n`) to exit "Waiting Bluetooth".
+    func sendPhoneStatusNow() {
+        let frame = makeHeroEncoder().phoneStatusFrame(batteryPercent: currentBatteryPercent(), networkLevel: 2)
+        sendEncodedFrame(frame)
+    }
+
+    /// Encodes and forwards a WhatsApp / WhatsApp Business / call alert packet ("XN" v1) for custom BLE HUD receivers
+    /// and stores it for preview inside the Moto tab and active navigation overlay.
+    func sendNotificationAlert(_ alert: DashboardNotificationAlert) {
+        lastNotificationAlert = alert
+        let frame = TemplateDashboardEncoder().encodeNotificationAlert(alert)
+        lastNotificationFrameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+        guard connectionState.isConnected, !isSimulating, !isUsingHeroTIO else { return }
+        sendRawFrameToPeripheral(frame)
+    }
+
+    func clearNotificationAlert() {
+        lastNotificationAlert = nil
     }
 
     private func ensureCentralManager() -> CBCentralManager {
@@ -98,7 +264,6 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
         pendingScan = false
         connectionState = .scanning
 
-        // Include peripherals already paired/connected at the iOS system level (e.g. Xpulse 200 paired in Settings)
         loadAlreadyPairedPeripherals(using: manager)
 
         let services: [CBUUID]?
@@ -129,9 +294,11 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
             retrieved.append(contentsOf: manager.retrievePeripherals(withIdentifiers: [lastUUID]))
         }
 
-        if let serviceUUID = CBUUID(safeString: protocolConfig.serviceUUID) {
-            retrieved.append(contentsOf: manager.retrieveConnectedPeripherals(withServices: [serviceUUID]))
+        var serviceUUIDs: [CBUUID] = HeroTIOProfile.all.map(\.serviceUUID)
+        if let custom = CBUUID(safeString: protocolConfig.serviceUUID), !serviceUUIDs.contains(custom) {
+            serviceUUIDs.append(custom)
         }
+        retrieved.append(contentsOf: manager.retrieveConnectedPeripherals(withServices: serviceUUIDs))
 
         for peripheral in retrieved {
             peripheralsById[peripheral.identifier] = peripheral
@@ -214,6 +381,7 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
         }
         isSimulating = true
         connectionState = .connected(deviceName: "Tablero Simulado", isSimulated: true)
+        refreshPreviewEncoding(for: lastPayload)
         onConnectionChanged?(true, true)
     }
 
@@ -274,11 +442,81 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
     }
 
     func send(_ payload: DashboardTurnPayload) {
+        let wasNavigating = lastPayload.isNavigating
         lastPayload = payload
-        let frame = encoder.encode(payload)
-        lastEncodedFrameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
 
+        if protocolConfig.protocolKind == .heroRideGuide && isUsingHeroTIO {
+            clearFollowupTask?.cancel()
+            clearFollowupTask = nil
+
+            let heroEncoder = makeHeroEncoder()
+            if payload.isNavigating {
+                let frame = heroEncoder.navigationFrame(payload)
+                updateEncodedPreview(frame)
+                if heroHandshakeState.isReady {
+                    sendRawFrameToPeripheral(frame)
+                    ensureNavRepeatTimerRunning()
+                }
+            } else {
+                stopNavRepeatTimer()
+                if wasNavigating && heroHandshakeState.isReady {
+                    // Hero clusters keep the last arrow until replaced by "cancelled" + phone status.
+                    let cancelFrame = heroEncoder.cancelledFrame()
+                    sendEncodedFrame(cancelFrame)
+                    clearFollowupTask = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        guard !Task.isCancelled, let self, !self.lastPayload.isNavigating else { return }
+                        self.sendPhoneStatusNow()
+                    }
+                } else {
+                    let statusFrame = heroEncoder.phoneStatusFrame(batteryPercent: currentBatteryPercent(), networkLevel: 2)
+                    updateEncodedPreview(statusFrame)
+                    if heroHandshakeState.isReady && Date().timeIntervalSince(lastFrameSentAt) >= 2.5 {
+                        sendRawFrameToPeripheral(statusFrame)
+                    }
+                }
+            }
+            return
+        }
+
+        let frame = currentEncoder().encode(payload)
+        updateEncodedPreview(frame)
         guard connectionState.isConnected, !isSimulating else { return }
+        sendRawFrameToPeripheral(frame)
+    }
+
+    private func sendEncodedFrame(_ frame: Data) {
+        updateEncodedPreview(frame)
+        guard connectionState.isConnected, !isSimulating else { return }
+        sendRawFrameToPeripheral(frame)
+    }
+
+    private func refreshPreviewEncoding(for payload: DashboardTurnPayload) {
+        let frame: Data
+        if protocolConfig.protocolKind == .heroRideGuide {
+            let hero = makeHeroEncoder()
+            frame = payload.isNavigating
+                ? hero.navigationFrame(payload)
+                : hero.phoneStatusFrame(batteryPercent: currentBatteryPercent(), networkLevel: 2)
+        } else {
+            frame = TemplateDashboardEncoder().encode(payload)
+        }
+        updateEncodedPreview(frame)
+    }
+
+    private func updateEncodedPreview(_ frame: Data) {
+        lastEncodedFrameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+        if protocolConfig.protocolKind == .heroRideGuide {
+            let ascii = String(bytes: frame, encoding: .ascii)?
+                .replacingOccurrences(of: "\n", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            lastEncodedFrameASCII = ascii
+        } else {
+            lastEncodedFrameASCII = ""
+        }
+    }
+
+    private func sendRawFrameToPeripheral(_ frame: Data) {
         guard let peripheral = connectedPeripheral, let tx = txCharacteristic else { return }
 
         let writeType: CBCharacteristicWriteType = tx.properties.contains(.writeWithoutResponse)
@@ -298,17 +536,269 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
                 offset = end
             }
         }
+        lastFrameSentAt = Date()
+    }
+
+    // MARK: - Hero RideGuide TIO Handshake & Timers
+
+    @discardableResult
+    private func detectAndStartHeroTIOIfAvailable(on peripheral: CBPeripheral) -> Bool {
+        guard let services = peripheral.services else { return false }
+
+        for profile in HeroTIOProfile.all {
+            guard let service = services.first(where: { $0.uuid == profile.serviceUUID }),
+                  let chars = service.characteristics else {
+                continue
+            }
+            guard let dataRx = chars.first(where: { $0.uuid == profile.dataRxUUID }),
+                  let dataTx = chars.first(where: { $0.uuid == profile.dataTxUUID }),
+                  let creditsRx = chars.first(where: { $0.uuid == profile.creditsRxUUID }) else {
+                continue
+            }
+            let creditsTx = chars.first(where: { $0.uuid == profile.creditsTxUUID })
+
+            activeHeroProfile = profile
+            activeHeroProfileName = profile.displayName
+            txCharacteristic = dataRx
+            notifyCharacteristic = dataTx
+            creditsRxCharacteristic = creditsRx
+            creditsTxCharacteristic = creditsTx
+
+            activeTxCharacteristicUUID = dataRx.uuid.uuidString
+            activeNotifyCharacteristicUUID = dataTx.uuid.uuidString
+            activeCreditsRxCharacteristicUUID = creditsRx.uuid.uuidString
+            activeCreditsTxCharacteristicUUID = creditsTx?.uuid.uuidString
+
+            var updated = protocolConfig
+            updated.serviceUUID = profile.serviceUUID.uuidString
+            updated.txCharacteristicUUID = dataRx.uuid.uuidString
+            updated.notifyCharacteristicUUID = dataTx.uuid.uuidString
+            updated.creditsRxCharacteristicUUID = creditsRx.uuid.uuidString
+            updated.creditsTxCharacteristicUUID = creditsTx?.uuid.uuidString ?? ""
+            updated.protocolKind = .heroRideGuide
+            protocolConfig = updated
+            onProtocolConfigUpdated?(updated)
+
+            creditRetryCount = 0
+            startHeroTIOHandshake(on: peripheral)
+            return true
+        }
+        return false
+    }
+
+    private func startHeroTIOHandshake(on peripheral: CBPeripheral) {
+        cancelTimers()
+        pendingCreditsToGrant = 0
+        isCreditWriteInFlight = false
+
+        // Exact Hero RideGuide TIO sequence:
+        // 1. Enable Indications on Credits TX (00000004 / 36E8614B)
+        // 2. Enable Notifications on Data TX (00000002 / B792A4BB)
+        // 3. Write 0x0A (10) with response to Credits RX (00000003 / F535DD6E) -> triggers iOS PIN bonding if needed
+        if let creditsTx = creditsTxCharacteristic, creditsTx.properties.contains(.indicate) || creditsTx.properties.contains(.notify) {
+            heroHandshakeState = .enablingCreditsIndicate
+            peripheral.setNotifyValue(true, for: creditsTx)
+        } else if let dataTx = notifyCharacteristic {
+            heroHandshakeState = .enablingDataNotify
+            peripheral.setNotifyValue(true, for: dataTx)
+        } else {
+            grantInitialCredits(on: peripheral)
+        }
+    }
+
+    private func grantInitialCredits(on peripheral: CBPeripheral) {
+        guard let creditsRx = creditsRxCharacteristic else {
+            markHeroHandshakeReady()
+            return
+        }
+        heroHandshakeState = .grantingInitialCredits
+        isCreditWriteInFlight = true
+        let writeType: CBCharacteristicWriteType = creditsRx.properties.contains(.write) ? .withResponse : .withoutResponse
+        peripheral.writeValue(Data([Self.initialCreditsGrant]), for: creditsRx, type: writeType)
+
+        handshakeFallbackTask?.cancel()
+        handshakeFallbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.handshakeFallbackNs)
+            guard !Task.isCancelled, let self else { return }
+            if case .grantingInitialCredits = self.heroHandshakeState {
+                self.markHeroHandshakeReady()
+            }
+        }
+
+        if writeType == .withoutResponse {
+            isCreditWriteInFlight = false
+            markHeroHandshakeReady()
+        }
+    }
+
+    private func markHeroHandshakeReady() {
+        handshakeFallbackTask?.cancel()
+        handshakeFallbackTask = nil
+        let wasReady = heroHandshakeState.isReady
+        heroHandshakeState = .ready
+        guard !wasReady else { return }
+
+        // Immediately push phone status so the cluster leaves "Pair Waiting Bluetooth".
+        if lastPayload.isNavigating {
+            sendEncodedFrame(makeHeroEncoder().navigationFrame(lastPayload))
+            ensureNavRepeatTimerRunning()
+        } else {
+            sendPhoneStatusNow()
+            // Match Hero RideGuide's retransmit (+1.5 s) so the LCD reliably accepts the connected status.
+            initialStatusRetryTask?.cancel()
+            initialStatusRetryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, let self, self.isHeroTIOConnected, self.heroHandshakeState.isReady else { return }
+                if !self.lastPayload.isNavigating {
+                    self.sendPhoneStatusNow()
+                }
+            }
+        }
+        ensureKeepaliveTimerRunning()
+    }
+
+    private func enqueueCreditReplenish(count: Int = 1) {
+        guard isHeroTIOConnected, creditsRxCharacteristic != nil else { return }
+        pendingCreditsToGrant = min(255, pendingCreditsToGrant + count)
+        flushPendingCreditsIfPossible()
+    }
+
+    private func flushPendingCreditsIfPossible() {
+        guard !isCreditWriteInFlight,
+              pendingCreditsToGrant > 0,
+              heroHandshakeState.isReady,
+              let peripheral = connectedPeripheral,
+              let creditsRx = creditsRxCharacteristic else {
+            return
+        }
+        let amount = UInt8(min(pendingCreditsToGrant, 255))
+        pendingCreditsToGrant -= Int(amount)
+        isCreditWriteInFlight = true
+        let writeType: CBCharacteristicWriteType = creditsRx.properties.contains(.write) ? .withResponse : .withoutResponse
+        peripheral.writeValue(Data([amount]), for: creditsRx, type: writeType)
+        if writeType == .withoutResponse {
+            isCreditWriteInFlight = false
+        }
+    }
+
+    private func ensureNavRepeatTimerRunning() {
+        guard repeatNavTask == nil else { return }
+        repeatNavTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.navRepeatIntervalNs)
+                guard !Task.isCancelled, let self else { break }
+                guard self.connectionState.isConnected,
+                      !self.isSimulating,
+                      self.isHeroTIOConnected,
+                      self.heroHandshakeState.isReady,
+                      self.lastPayload.isNavigating else {
+                    break
+                }
+                let frame = self.makeHeroEncoder().navigationFrame(self.lastPayload)
+                self.sendEncodedFrame(frame)
+            }
+            self?.repeatNavTask = nil
+        }
+    }
+
+    private func stopNavRepeatTimer() {
+        repeatNavTask?.cancel()
+        repeatNavTask = nil
+    }
+
+    private func ensureKeepaliveTimerRunning() {
+        guard keepaliveTask == nil else { return }
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.keepaliveIntervalNs)
+                guard !Task.isCancelled, let self else { break }
+                guard self.connectionState.isConnected,
+                      !self.isSimulating,
+                      self.isHeroTIOConnected,
+                      self.heroHandshakeState.isReady else {
+                    break
+                }
+                if !self.lastPayload.isNavigating && Date().timeIntervalSince(self.lastFrameSentAt) >= 2.8 {
+                    self.sendPhoneStatusNow()
+                }
+            }
+            self?.keepaliveTask = nil
+        }
+    }
+
+    private func cancelTimers() {
+        handshakeFallbackTask?.cancel()
+        handshakeFallbackTask = nil
+        initialStatusRetryTask?.cancel()
+        initialStatusRetryTask = nil
+        repeatNavTask?.cancel()
+        repeatNavTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        clearFollowupTask?.cancel()
+        clearFollowupTask = nil
+    }
+
+    private func handleIncomingHeroData(_ data: Data) {
+        let bytes = Array(data)
+        // Expected shape: 0x0A 0x41 <code> ... 0x0A
+        if bytes.count >= 3 {
+            let code = bytes[2]
+            switch code {
+            case 0x35: // '5' (53) = console reports UART_CONNECTED
+                lastConsoleEvent = "ACK enlace (0x35)"
+                markHeroHandshakeReady()
+            case 0x00:
+                lastConsoleEvent = "Heartbeat consola"
+            case 0x0A:
+                lastConsoleEvent = "Botón: contestar llamada"
+            case 0x0F:
+                lastConsoleEvent = "Botón: colgar llamada"
+            case 0x23:
+                lastConsoleEvent = "Botón: play/pausa música"
+            case 0x28:
+                lastConsoleEvent = "Botón: siguiente pista"
+            case 0x2D:
+                lastConsoleEvent = "Botón: pista anterior"
+            case 0x32:
+                lastConsoleEvent = "Botón: silencio"
+            case 0x37:
+                lastConsoleEvent = "Botón: subir vol. llamada"
+            case 0x3C:
+                lastConsoleEvent = "Botón: bajar vol. llamada"
+            case 0x41:
+                lastConsoleEvent = "Botón: subir vol. música"
+            case 0x46:
+                lastConsoleEvent = "Botón: bajar vol. música"
+            default:
+                lastConsoleEvent = String(format: "Código consola: 0x%02X", code)
+            }
+        }
+        enqueueCreditReplenish(count: 1)
     }
 
     private func resetGATTState() {
+        cancelTimers()
         txCharacteristic = nil
         notifyCharacteristic = nil
+        creditsRxCharacteristic = nil
+        creditsTxCharacteristic = nil
+        activeHeroProfile = nil
+        activeHeroProfileName = nil
+        heroHandshakeState = .inactive
         activeTxCharacteristicUUID = nil
         activeNotifyCharacteristicUUID = nil
+        activeCreditsRxCharacteristicUUID = nil
+        activeCreditsTxCharacteristicUUID = nil
+        dashboardSupportsANCS = false
         discoveredCharacteristics.removeAll()
         characteristicsByKey.removeAll()
         pendingCharacteristicDiscoveries = 0
+        pendingCreditsToGrant = 0
+        isCreditWriteInFlight = false
+        creditRetryCount = 0
         lastReceivedFrameHex = ""
+        lastConsoleEvent = ""
     }
 
     private func upsertDiscovered(_ device: DiscoveredDashboard) {
@@ -344,8 +834,6 @@ final class DashboardBluetoothService: NSObject, ObservableObject {
                 peripheral.setNotifyValue(true, for: char)
             }
         }
-
-        // If no TX characteristic matched by UUID, stay connected so the user can pick one in GATT inspector.
     }
 
     private func stateDescription(_ state: CBManagerState) -> String {
@@ -426,7 +914,6 @@ extension DashboardBluetoothService: CBCentralManagerDelegate {
             self.resetGATTState()
             self.connectionState = .discoveringServices(name)
 
-            // Save last paired device for quick reconnection.
             var updated = self.protocolConfig
             updated.lastDeviceId = deviceId
             updated.lastDeviceName = name
@@ -485,7 +972,11 @@ extension DashboardBluetoothService: CBPeripheralDelegate {
             }
             return
         }
+        let hasANCS = services.contains {
+            $0.uuid.uuidString.caseInsensitiveCompare(Self.ancsServiceUUID) == .orderedSame
+        }
         Task { @MainActor in
+            self.dashboardSupportsANCS = hasANCS
             self.pendingCharacteristicDiscoveries = services.count
             for service in services {
                 peripheral.discoverCharacteristics(nil, for: service)
@@ -521,28 +1012,101 @@ extension DashboardBluetoothService: CBPeripheralDelegate {
             self.pendingCharacteristicDiscoveries = max(0, self.pendingCharacteristicDiscoveries - 1)
             guard self.pendingCharacteristicDiscoveries == 0 else { return }
 
-            self.applyConfiguredCharacteristics(on: peripheral)
+            if !self.detectAndStartHeroTIOIfAvailable(on: peripheral) {
+                self.applyConfiguredCharacteristics(on: peripheral)
+            }
 
-            // Stay connected even if no preset TX UUID matched so the user can inspect/pick
-            // the Xpulse 200's real GATT characteristics directly inside the Moto tab.
             let name = peripheral.name ?? self.protocolConfig.lastDeviceName ?? "Tablero BLE"
             self.connectionState = .connected(deviceName: name, isSimulated: false)
             self.onConnectionChanged?(true, false)
         }
     }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        let charUUID = characteristic.uuid
+        let errorDesc = error?.localizedDescription
+        Task { @MainActor in
+            guard self.connectedPeripheral?.identifier == peripheral.identifier,
+                  let profile = self.activeHeroProfile else { return }
+
+            if let errorDesc {
+                print("[BLE] Notify state error on \(charUUID.uuidString): \(errorDesc)")
+            }
+
+            if charUUID == profile.creditsTxUUID,
+               case .enablingCreditsIndicate = self.heroHandshakeState {
+                if let dataTx = self.notifyCharacteristic {
+                    self.heroHandshakeState = .enablingDataNotify
+                    peripheral.setNotifyValue(true, for: dataTx)
+                } else {
+                    self.grantInitialCredits(on: peripheral)
+                }
+            } else if charUUID == profile.dataTxUUID,
+                      case .enablingDataNotify = self.heroHandshakeState {
+                self.grantInitialCredits(on: peripheral)
+            }
+        }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
         let hex = data.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let charUUID = characteristic.uuid
         Task { @MainActor in
             self.lastReceivedFrameHex = hex
+            guard let profile = self.activeHeroProfile else { return }
+            if charUUID == profile.dataTxUUID {
+                self.handleIncomingHeroData(data)
+            }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard let error else { return }
+        let charUUID = characteristic.uuid
+        let cbError = error as? CBATTError
+        let errorDesc = error?.localizedDescription
         Task { @MainActor in
-            print("[BLE] Write error on \(characteristic.uuid.uuidString): \(error.localizedDescription)")
+            guard self.connectedPeripheral?.identifier == peripheral.identifier else { return }
+
+            if let profile = self.activeHeroProfile, charUUID == profile.creditsRxUUID {
+                self.isCreditWriteInFlight = false
+                if let cbError,
+                   cbError.code == .insufficientEncryption || cbError.code == .insufficientAuthentication || cbError.code == .insufficientAuthorization {
+                    self.handshakeFallbackTask?.cancel()
+                    self.heroHandshakeState = .awaitingPairing("Empareja con el PIN del tablero en el aviso de iOS")
+                    if self.creditRetryCount < 2 {
+                        self.creditRetryCount += 1
+                        Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            guard !Task.isCancelled, let self, let p = self.connectedPeripheral else { return }
+                            self.grantInitialCredits(on: p)
+                        }
+                    } else {
+                        self.heroHandshakeState = .failed("Error de cifrado BLE. Olvida la moto en Ajustes > Bluetooth y vuelve a emparejar.")
+                    }
+                    return
+                }
+                if let errorDesc {
+                    print("[BLE] Credit write error on \(charUUID.uuidString): \(errorDesc)")
+                    return
+                }
+                if case .grantingInitialCredits = self.heroHandshakeState {
+                    self.markHeroHandshakeReady()
+                } else if case .awaitingPairing = self.heroHandshakeState {
+                    self.markHeroHandshakeReady()
+                } else {
+                    self.flushPendingCreditsIfPossible()
+                }
+                return
+            }
+
+            if let errorDesc {
+                print("[BLE] Write error on \(charUUID.uuidString): \(errorDesc)")
+                if let cbError,
+                   cbError.code == .insufficientEncryption || cbError.code == .insufficientAuthentication || cbError.code == .insufficientAuthorization {
+                    self.heroHandshakeState = .awaitingPairing("Autoriza el enlace Bluetooth con el PIN del tablero")
+                }
+            }
         }
     }
 }

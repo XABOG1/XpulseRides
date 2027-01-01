@@ -25,6 +25,10 @@ targets:
       - path: XpulseRides
         excludes:
           - "**/*.md"
+      - path: XpulseRidesShared
+    dependencies:
+      - target: XpulseRidesWidgets
+        embed: true
     info:
       path: XpulseRides/App/Info.plist
       properties:
@@ -32,11 +36,18 @@ targets:
         CFBundleDisplayName: Xpulse Rides
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.xpulserides.app
+            CFBundleURLSchemes:
+              - xpulserides
         LSRequiresIPhoneOS: true
         NSBluetoothAlwaysUsageDescription: "Xpulse Rides usa Bluetooth Low Energy para emparejarse con el tablero de tu Xpulse 200 o receptor BLE compatible y enviar indicaciones de navegación paso a paso."
         NSBluetoothPeripheralUsageDescription: "Necesitamos acceso a Bluetooth para detectar y emparejar el tablero de navegación de tu moto."
         NSLocationAlwaysAndWhenInUseUsageDescription: "Permite registrar automáticamente tus recorridos y mantener las indicaciones GPS activas incluso con la pantalla apagada."
         NSLocationWhenInUseUsageDescription: "Xpulse Rides necesita tu ubicación para mostrarte en el mapa de OpenStreetMap, calcular rutas y registrar tus viajes."
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
@@ -66,6 +77,32 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: "YES"
         ENABLE_PREVIEWS: "YES"
 
+  XpulseRidesWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: XpulseRidesWidgets
+        excludes:
+          - "**/*.md"
+      - path: XpulseRidesShared
+    info:
+      path: XpulseRidesWidgets/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: es
+        CFBundleDisplayName: Xpulse Rides Widgets
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xpulserides.app.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: XpulseRidesWidgets/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        SKIP_INSTALL: "YES"
+        CODE_SIGN_STYLE: Automatic
+
   XpulseRidesTests:
     type: bundle.unit-test
     platform: iOS
@@ -86,6 +123,7 @@ schemes:
     build:
       targets:
         XpulseRides: all
+        XpulseRidesWidgets: all
         XpulseRidesTests: [test]
     test:
       gatherCoverageData: true

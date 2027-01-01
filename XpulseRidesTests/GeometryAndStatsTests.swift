@@ -43,4 +43,68 @@ final class GeometryAndStatsTests: XCTestCase {
         XCTAssertEqual(RideFormatters.stopwatch(seconds: 3661), "1:01:01")
         XCTAssertEqual(RideFormatters.fuel(liters: 1.5), "1.50 L")
     }
+
+    func testDistanceToSegmentAndPolyline() {
+        // Yopal-like east-west straight road segment (~1 km)
+        let a = GeoPoint(latitude: 5.3370, longitude: -72.4000)
+        let b = GeoPoint(latitude: 5.3370, longitude: -72.3910)
+
+        // Point directly on segment midpoint -> ~0 m
+        let onRoute = GeoPoint(latitude: 5.3370, longitude: -72.3955)
+        XCTAssertEqual(onRoute.distance(toSegmentStart: a, end: b), 0, accuracy: 1.0)
+
+        // Point ~111 m north of segment midpoint -> ~111 m (clearly off-route)
+        let offRoute = GeoPoint(latitude: 5.3380, longitude: -72.3955)
+        XCTAssertEqual(offRoute.distance(toSegmentStart: a, end: b), 111.1, accuracy: 2.0)
+
+        // Point past segment end clamps to endpoint B
+        let beyond = GeoPoint(latitude: 5.3370, longitude: -72.3900)
+        XCTAssertEqual(beyond.distance(toSegmentStart: a, end: b), beyond.distance(to: b), accuracy: 2.0)
+
+        // Empty and single-point polyline edge cases
+        XCTAssertEqual(GeoPoint.minimumDistance(from: offRoute, toPolyline: []), .infinity)
+        XCTAssertEqual(GeoPoint.minimumDistance(from: offRoute, toPolyline: [a]), offRoute.distance(to: a), accuracy: 0.5)
+
+        // Multi-segment L-shaped polyline matches nearest segment
+        let c = GeoPoint(latitude: 5.3420, longitude: -72.3910)
+        let nearVertical = GeoPoint(latitude: 5.3395, longitude: -72.3912)
+        let distToPolyline = GeoPoint.minimumDistance(from: nearVertical, toPolyline: [a, b, c])
+        XCTAssertLessThan(distToPolyline, 30.0)
+        XCTAssertGreaterThan(distToPolyline, 15.0)
+    }
+
+    func testSignedTurnAngles() {
+        let south = GeoPoint(latitude: 5.330, longitude: -72.400)
+        let center = GeoPoint(latitude: 5.335, longitude: -72.400)
+        let north = GeoPoint(latitude: 5.340, longitude: -72.400)
+        let east = GeoPoint(latitude: 5.335, longitude: -72.395)
+        let west = GeoPoint(latitude: 5.335, longitude: -72.405)
+
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: north), 0, accuracy: 2.0)
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: east), 90, accuracy: 2.0)
+        XCTAssertEqual(GeoPoint.signedTurnAngle(from: south, through: center, to: west), -90, accuracy: 2.0)
+    }
+
+    func testPolylineProjectionAndInterpolation() {
+        let p0 = GeoPoint(latitude: 5.3350, longitude: -72.4000)
+        let p1 = GeoPoint(latitude: 5.3350, longitude: -72.3990) // ~111 m east
+        let p2 = GeoPoint(latitude: 5.3340, longitude: -72.3990) // ~111 m south
+        let polyline = [p0, p1, p2]
+        let cumulative = GeoPoint.cumulativeDistances(of: polyline)
+        XCTAssertEqual(cumulative.count, 3)
+        XCTAssertEqual(cumulative[0], 0, accuracy: 0.01)
+        XCTAssertGreaterThan(cumulative[1], 100)
+        XCTAssertGreaterThan(cumulative[2], 210)
+
+        let midFirstLeg = GeoPoint(latitude: 5.33505, longitude: -72.3995)
+        let proj = GeoPoint.project(point: midFirstLeg, ontoPolyline: polyline, cumulativeDistances: cumulative)
+        XCTAssertNotNil(proj)
+        XCTAssertEqual(proj?.segmentIndex, 0)
+        XCTAssertEqual(proj?.distanceAlongRouteMeters ?? 0, cumulative[1] * 0.5, accuracy: 2.0)
+        XCTAssertEqual(proj?.distanceFromPolylineMeters ?? 0, 5.6, accuracy: 1.5)
+
+        let interpolated = GeoPoint.point(alongPolyline: polyline, atDistance: cumulative[1])
+        XCTAssertEqual(interpolated?.latitude ?? 0, p1.latitude, accuracy: 0.00001)
+        XCTAssertEqual(interpolated?.longitude ?? 0, p1.longitude, accuracy: 0.00001)
+    }
 }
